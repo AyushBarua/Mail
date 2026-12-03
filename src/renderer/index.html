@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src mail-view:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mail</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="side">
+    <div class="titlebar">
+      <button type="button" class="app-name account-switch" id="appName" aria-haspopup="menu" aria-expanded="false" title="Switch account"><span class="label">Mail</span></button>
+    </div>
+    <a href="#compose" id="writeLink" class="write-link" hidden><span class="label">New mail</span></a>
+    <nav class="nav" id="folders" aria-label="Folders"></nav>
+    <nav class="nav side-foot"><a href="#settings" id="settingsLink"><span class="label">Settings</span></a></nav>
+  </aside>
+  <main class="main" id="main"></main>
+
+  <div class="drag-strip" aria-hidden="true"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

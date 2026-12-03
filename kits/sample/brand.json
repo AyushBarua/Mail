@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "name": "Sample",
+  "senderName": "Your Name",
+  "colors": {
+    "page": "#eef2f7",
+    "pageEnd": "#f3f5f9",
+    "sky": "#2b4a8b",
+    "signature": "#1f376b",
+    "text": "#f3f6fb",
+    "link": "#d6e4ff",
+    "headline": [
+      "#ffffff",
+      "#dfe8f7",
+      "#b8cbea"
+    ],
+    "caption": "#c9d7ef",
+    "ink": "#0d1b33",
+    "body": "#26364d",
+    "dim": "#5b6b82",
+    "signatureText": "#ffffff",
+    "signatureLine": "#6f86bd"
+  },
+  "fonts": {
+    "sans": "'Segoe UI',Helvetica,Arial,sans-serif",
+    "mono": "Consolas,'Courier New',monospace"
+  },
+  "wordmark": {
+    "width": 280,
+    "height": 51
+  },
+  "images": {},
+  "assetBaseUrl": "",
+  "links": [],
+  "smallPrint": [],
+  "browserCopy": {
+    "enabled": false,
+    "publicBase": "",
+    "keyPrefix": "mail/",
+    "accountId": "",
+    "bucket": "",
+    "accessKeyId": "",
+    "title": "If this email does not display properly, you can read it in your browser:"
+  }
+}

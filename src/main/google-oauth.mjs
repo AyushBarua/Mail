@@ -1,0 +1,110 @@
+import crypto from "node:crypto";
+import http from "node:http";
+
+const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+export const SCOPE = "https://mail.google.com/ openid email profile";
+const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000;
+const EARLY_REFRESH_MS = 60 * 1000;
+const TOKEN_REQUEST_TIMEOUT_MS = 20000;
+
+export function pkcePair() {
+  const verifier = crypto.randomBytes(48).toString("base64url");
+  return { verifier, challenge: crypto.createHash("sha256").update(verifier).digest("base64url") };
+}
+
+export function authUrl({ clientId, redirectUri, challenge, state, loginHint = "" }) {
+  const u = new URL(AUTH_URL);
+  const params = {
+    client_id: clientId, redirect_uri: redirectUri, response_type: "code", scope: SCOPE,
+    access_type: "offline", prompt: "consent", code_challenge: challenge, code_challenge_method: "S256", state,
+    ...(loginHint ? { login_hint: loginHint } : {}),
+  };
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+  return u.toString();
+}
+
+export function idTokenClaims(idToken) {
+  try {
+    const c = JSON.parse(Buffer.from(String(idToken).split(".")[1], "base64url").toString("utf8"));
+    return { email: String(c.email || "").toLowerCase(), name: String(c.name || "") };
+  } catch { return { email: "", name: "" }; }
+}
+
+const PAGE = (text) => `<!doctype html><meta charset="utf-8"><title>Mail</title><body style="font:16px system-ui;padding:48px;color:#15171c">${text}</body>`;
+
+function listenForAnswer(state) {
+  let settle;
+  const answer = new Promise((resolve, reject) => { settle = { resolve, reject }; });
+  answer.catch(() => {});
+  const server = http.createServer((req, res) => {
+    let u;
+    try { u = new URL(req.url, "http://127.0.0.1"); } catch { res.writeHead(400).end(); return; }
+    if (u.pathname !== "/") { res.writeHead(404).end(); return; }
+    const reply = (status, text) => res.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(PAGE(text));
+    const fail = (msg) => { reply(400, `${msg} You can close this tab.`); settle.reject(new Error(msg)); };
+
+    if (u.searchParams.get("state") !== state) { reply(400, "This does not belong to the sign-in in progress."); return; }
+    if (u.searchParams.get("error")) return fail("Google sign-in was not allowed.");
+    const code = u.searchParams.get("code");
+    if (!code) return fail("Google did not send a sign-in code.");
+    reply(200, "Signed in. You can close this tab and go back to Mail.");
+    settle.resolve(code);
+  });
+  return { server, answer, fail: (e) => settle.reject(e) };
+}
+
+export async function signInWithGoogle({ clientId, clientSecret, loginHint = "", openBrowser, fetchJson, timeoutMs = SIGN_IN_TIMEOUT_MS }) {
+  const { verifier, challenge } = pkcePair();
+  const state = crypto.randomBytes(16).toString("hex");
+  const { server, answer, fail } = listenForAnswer(state);
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const redirectUri = `http://127.0.0.1:${server.address().port}`;
+  const timer = setTimeout(() => fail(new Error("The Google sign-in took too long. Try again.")), timeoutMs);
+  try {
+    await openBrowser(authUrl({ clientId, redirectUri, challenge, state, loginHint }));
+    const code = await answer;
+    const t = await fetchJson(TOKEN_URL, new URLSearchParams({
+      code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri,
+      grant_type: "authorization_code", code_verifier: verifier,
+    }).toString());
+    if (!t.refresh_token || !t.access_token) throw new Error(t.error_description || "Google did not give the app access to the mail.");
+    const { email, name } = idTokenClaims(t.id_token);
+    return { email, name, refreshToken: t.refresh_token, accessToken: t.access_token, expiresIn: Number(t.expires_in) || 3600 };
+  } finally {
+    clearTimeout(timer);
+    server.close();
+  }
+}
+
+export async function refreshAccess({ clientId, clientSecret, refreshToken, fetchJson }) {
+  const t = await fetchJson(TOKEN_URL, new URLSearchParams({
+    client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token",
+  }).toString());
+  if (!t.access_token) {
+    throw new Error(t.error === "invalid_grant"
+      ? "The Google sign-in for this account has run out. Remove the account and sign in with Google again."
+      : (t.error_description || "Google did not renew the sign-in."));
+  }
+  return { accessToken: t.access_token, expiresIn: Number(t.expires_in) || 3600 };
+}
+
+export function createTokenCache(refresh, now = Date.now) {
+  const tokens = new Map();
+  return {
+    async get(id, refreshToken) {
+      const t = tokens.get(id);
+      if (t && now() < t.until - EARLY_REFRESH_MS) return t.token;
+      const r = await refresh(refreshToken);
+      tokens.set(id, { token: r.accessToken, until: now() + r.expiresIn * 1000 });
+      return r.accessToken;
+    },
+    set(id, accessToken, expiresIn) { tokens.set(id, { token: accessToken, until: now() + expiresIn * 1000 }); },
+    forget(id) { tokens.delete(id); },
+  };
+}
+
+export async function postForm(url, body) {
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS) });
+  return res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+}
