@@ -1,16 +1,55 @@
 import { createRequire } from "node:module";
 
-export const FIRST_CHECK_MS = 15 * 1000;
-export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+export const FIRST_CHECK_MS = 5 * 1000;
+export const CHECK_EVERY_MS = 15 * 60 * 1000;
+export const WAKE_THROTTLE_MS = 5 * 60 * 1000;
 const PROGRESS_THROTTLE_MS = 250;
+const PROBE_TIMEOUT_MS = 10 * 1000;
 
-export function startUpdates({ enabled, send, log, updater = null, timers = globalThis, manual = false, accept = () => true }) {
+export function createGithubEtagProbe({ owner, repo, token = "", prerelease = false, fetchFn = globalThis.fetch }) {
+  let etag = "";
+  const url = prerelease
+    ? `https://api.github.com/repos/${owner}/${repo}/releases?per_page=10`
+    : `https://api.github.com/repos/${owner}/${repo}/releases/latest`;
+  return async () => {
+    if (typeof fetchFn !== "function") return { changed: true, commit: () => {} };
+    const headers = { Accept: "application/vnd.github+json", "User-Agent": "Mail-Desktop" };
+    if (token) headers.Authorization = `token ${token}`;
+    if (etag) headers["If-None-Match"] = etag;
+    try {
+      const opts = { headers };
+      if (typeof AbortSignal?.timeout === "function") opts.signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+      const res = await fetchFn(url, opts);
+      if (res?.status === 304) return { changed: false, commit: () => {} };
+      if (res?.status === 200) {
+        const nextEtag = String(res.headers?.get?.("etag") || "").trim();
+        return { changed: true, commit: () => { if (nextEtag) etag = nextEtag; } };
+      }
+      return { changed: true, commit: () => {} };
+    } catch {
+      return { changed: true, commit: () => {} };
+    }
+  };
+}
+
+export function startUpdates({
+  enabled,
+  send,
+  log,
+  updater = null,
+  timers = globalThis,
+  manual = false,
+  accept = () => true,
+  probe = null,
+  now = () => Date.now(),
+}) {
   if (!enabled) {
     return {
       state: () => null,
       install: () => false,
       download: () => false,
       check: async () => ({ status: "disabled" }),
+      nudge: () => false,
       stop: () => {},
     };
   }
@@ -20,6 +59,7 @@ export function startUpdates({ enabled, send, log, updater = null, timers = glob
   let downloading = false;
   let progress = null;
   let lastProgressAt = 0;
+  let lastCheckAt = 0;
   let checking = null;
   let stopped = false;
 
@@ -62,10 +102,10 @@ export function startUpdates({ enabled, send, log, updater = null, timers = glob
     const transferred = Math.max(0, Number(info?.transferred) || 0);
     const total = Math.max(0, Number(info?.total) || 0);
     const bytesPerSecond = Math.max(0, Number(info?.bytesPerSecond) || 0);
-    const now = Date.now();
+    const ts = now();
     const prev = progress;
-    if (prev && prev.percent === percent && percent < 100 && now - lastProgressAt < PROGRESS_THROTTLE_MS) return;
-    lastProgressAt = now;
+    if (prev && prev.percent === percent && percent < 100 && ts - lastProgressAt < PROGRESS_THROTTLE_MS) return;
+    lastProgressAt = ts;
     progress = { percent, transferred, total, bytesPerSecond };
     send(progressPayload({ version: offer.version, download: true, downloading: true }, progress));
   };
@@ -92,22 +132,34 @@ export function startUpdates({ enabled, send, log, updater = null, timers = glob
   u.on("error", onError);
 
   const failed = (what) => (err) => log(`update ${what} failed: ${err?.message || err}`);
-  const runCheck = () => {
+  const statusOf = () => (ready ? { status: "ready", version: ready.version } : offer ? { status: "available", version: offer.version } : { status: "up-to-date" });
+  const runCheck = ({ force = false } = {}) => {
     if (stopped) return Promise.resolve({ status: "disabled" });
     if (checking) return checking;
-    const p = Promise.resolve()
-      .then(() => u.checkForUpdates())
-      .then((result) => {
+    const p = (async () => {
+      let commitEtag = null;
+      try {
+        if (!force && typeof probe === "function") {
+          const hit = await probe();
+          if (stopped) return { status: "disabled" };
+          if (hit && hit.changed === false) {
+            lastCheckAt = now();
+            return statusOf();
+          }
+          commitEtag = typeof hit?.commit === "function" ? hit.commit : null;
+        }
+        const result = await u.checkForUpdates();
         result?.downloadPromise?.catch(failed("download"));
         if (stopped) return { status: "disabled" };
-        if (ready) return { status: "ready", version: ready.version };
-        if (offer) return { status: "available", version: offer.version };
-        return { status: "up-to-date" };
-      }, (err) => {
+        lastCheckAt = now();
+        commitEtag?.();
+        return statusOf();
+      } catch (err) {
         failed("check")(err);
+        lastCheckAt = now();
         return { status: "error", error: String(err?.message || err || "Could not check for updates.") };
-      })
-      .finally(() => { if (checking === p) checking = null; });
+      }
+    })().finally(() => { if (checking === p) checking = null; });
     checking = p;
     return p;
   };
@@ -118,7 +170,13 @@ export function startUpdates({ enabled, send, log, updater = null, timers = glob
 
   return {
     state: () => ready || (offer ? (downloading ? progressPayload({ ...offer, downloading: true }, progress) : offer) : null),
-    check: () => runCheck(),
+    check: () => runCheck({ force: true }),
+    nudge() {
+      if (stopped || downloading || checking) return false;
+      if (lastCheckAt && now() - lastCheckAt < WAKE_THROTTLE_MS) return false;
+      runCheck({ force: false });
+      return true;
+    },
     download() {
       if (stopped || !offer || downloading) return false;
       const target = { version: offer.version, download: true };

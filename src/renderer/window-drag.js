@@ -3,7 +3,7 @@ const api = window.mail;
 const DRAG_AREAS = ".drag-strip, .reader-head, .chat > .day";
 
 const BACKGROUNDS = "html, body, .side, .nav, .main, .mailview, .list-pane, .list-head, .threads, .read-pane, .reader, " +
-  ".reader-empty, .chat, .chat-reader, .chat-row, .chat-meta, .chat-body, .compose, .compose-form, .compose-preview, .page";
+  ".reader-empty, .chat, .chat-reader, .chat-scroll, .chat-foot, .chat-row, .chat-meta, .chat-body, .compose, .compose-form, .compose-preview, .page";
 const CONTROLS = "button, a, input, select, textarea, label, .seg, [contenteditable]";
 const DRAG_THRESHOLD_PX = 5;
 

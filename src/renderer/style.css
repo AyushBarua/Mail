@@ -451,9 +451,14 @@ button:active:not(:disabled) { transform: scale(0.97); }
 .meter { height: 8px; border-radius: 4px; background: rgba(21, 23, 28, 0.08); overflow: hidden; margin-bottom: 8px; }
 .meter > span { display: block; height: 100%; border-radius: 4px; background: var(--rail); transition: width 0.4s var(--settle, ease); }
 
-.chat-reader { min-height: 100%; display: flex; flex-direction: column; }
-body.joined .reader.chat-reader { padding-bottom: 14px; }
-.chat { flex: 1; display: flex; flex-direction: column; gap: 14px; padding-bottom: 18px; }
+.read-pane:has(.chat-reader) { overflow: hidden; display: flex; flex-direction: column; }
+.chat-reader { height: 100%; min-height: 0; display: flex; flex-direction: column; padding: 0; }
+body.joined .reader.chat-reader { padding: 0; }
+.chat-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 64px 20px 18px; }
+body.joined .chat-scroll { padding: 64px 28px 18px 36px; }
+.chat-foot { position: relative; z-index: 2; flex-shrink: 0; padding: 8px 20px 14px; }
+body.joined .chat-foot { padding: 8px 28px 14px 36px; }
+.chat { flex: 1; display: flex; flex-direction: column; gap: 14px; padding-bottom: 0; }
 .chat .day { align-self: center; font-size: 13px; color: var(--soft); background: rgba(255, 255, 255, 0.62); padding: 4px 12px; border-radius: 999px; margin: 6px 0 2px; }
 .chat-row { display: flex; flex-direction: column; gap: 4px; max-width: min(78%, 680px); align-items: flex-start; }
 .chat-row.mine { align-self: flex-end; align-items: flex-end; }
@@ -495,7 +500,7 @@ button.link-button:hover, a.link-button:hover { background: transparent; text-de
 .send-note { font-size: 13px; color: var(--soft); display: flex; gap: 10px; align-items: baseline; }
 .reader.enter .chat > * { animation: fade-rise 0.34s var(--settle) both; }
 
-.reply-box { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(24px) saturate(1.5); border-radius: 22px; padding: 10px 12px 10px; box-shadow: 0 8px 28px rgba(40, 52, 90, 0.14); }
+.reply-box { position: relative; display: flex; flex-direction: column; gap: 8px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(24px) saturate(1.5); border-radius: 22px; padding: 10px 12px 10px; box-shadow: 0 8px 28px rgba(40, 52, 90, 0.14); }
 .reply-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 body.joined .reply-box .seg { background: rgba(21, 23, 28, 0.06); }
 .reply-box .seg button { padding: 5px 12px; font-size: 14px; }
@@ -664,7 +669,7 @@ button.mail-kind.reply-ref:hover { background: rgba(52, 70, 232, 0.12); }
 .reader-head { display: flex; align-items: center; gap: 16px; margin: 0 0 18px; }
 .reader-head .reader-title { flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .reader-head .reader-tools { flex-shrink: 0; margin: 0; }
-.reader.enter > .reader-head { animation: fade-rise 0.3s var(--settle) both; }
+.reader.enter .reader-head { animation: fade-rise 0.3s var(--settle) both; }
 
 .thread-wrap { display: flex; flex-direction: column; }
 body.joined .thread-wrap.on { background: #ffffff; border-radius: 18px; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35); }

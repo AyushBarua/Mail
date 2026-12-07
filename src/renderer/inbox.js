@@ -46,7 +46,7 @@ export function mailPage(ctx) {
       listBox, more),
     reader);
 
-  const v = { ...ctx, threads: [], more: false, next: 0, query: "", filter: "person", limit: 100, gone: new Set(), leaving: new Set(), readSeq: new Map(), pendingOpen: 0, selected: null, lastState: null, listBox, moreBox: more, reader, root, filterBar };
+  const v = { ...ctx, threads: [], more: false, next: 0, query: "", filter: "person", limit: 100, gone: new Set(), leaving: new Set(), readSeq: new Map(), pendingOpen: 0, selected: null, lastState: null, listBox, moreBox: more, reader, scroller: null, stopChatWheel: null, root, filterBar };
   view = v;
   initFilter(v);
   v.stopWheel = [easeWheel(listBox), easeWheel(reader)];
@@ -72,6 +72,7 @@ export function leaveMail() {
   clearTimeout(localTimer);
   clearTimeout(serverTimer);
   view?.stopWheel?.forEach((fn) => fn());
+  view?.stopChatWheel?.();
   view?.watchers?.forEach((w) => w.disconnect());
   view = null;
 }
@@ -359,6 +360,9 @@ function drawList() {
 function showEmptyReader() {
   view.selected = null;
   view.replyFocus = null;
+  view.stopChatWheel?.();
+  view.stopChatWheel = null;
+  view.scroller = null;
   view.watchers?.forEach((w) => w.disconnect());
   view.watchers = [];
   view.reader.replaceChildren(emptyReader());
@@ -452,16 +456,26 @@ function chatReplyBox(v, t, inFolder, chat, stillOpen) {
 }
 
 function showChat(v, t, { rows, log, reply }) {
-  const readerBox = h("div", { class: "reader enter chat-reader" },
+  const scroller = h("div", { class: "chat-scroll" },
 
     h("div", { class: "reader-head" },
       h("h1", { class: "reader-title" }, t.person ? chatName(t) : t.subject || "(no subject)")),
-    log, reply?.preview, reply);
+    log, reply?.preview);
+  const foot = reply ? h("div", { class: "chat-foot" }, reply) : null;
+  const readerBox = h("div", { class: "reader enter chat-reader" }, scroller, foot);
   v.reader.replaceChildren(readerBox);
+  v.stopChatWheel?.();
+  v.scroller = scroller;
+  v.stopChatWheel = easeWheel(scroller);
+  scroller.addEventListener("scroll", () => {
+    if (!isActive(v) || scroller.scrollTop === v.autoTop) return;
+    v.stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_PX;
+  });
   v.stick = true;
   v.watchers?.forEach((w) => w.disconnect());
-  v.watchers = [loadWhenNear(rows, v.reader), new ResizeObserver(() => keepAtEnd(v))];
+  v.watchers = [loadWhenNear(rows, scroller), new ResizeObserver(() => keepAtEnd(v))];
   v.watchers[1].observe(log);
+  v.watchers[1].observe(scroller);
   if (reply) v.watchers[1].observe(reply.preview);
   keepAtEnd(v);
 }
@@ -548,8 +562,9 @@ function isMe(account, who) {
 
 function keepAtEnd(v) {
   if (!v.stick) return;
-  v.reader.scrollTop = v.reader.scrollHeight;
-  v.autoTop = v.reader.scrollTop;
+  const s = v.scroller || v.reader;
+  s.scrollTop = s.scrollHeight;
+  v.autoTop = s.scrollTop;
 }
 
 const SAVE_AHEAD = 50;

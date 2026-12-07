@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, safeStorage, screen, session, shell } from "electron";
 import { simpleParser } from "mailparser";
 import { createPictureCache, pictureUrls } from "./picture-cache.mjs";
 import crypto from "node:crypto";
@@ -37,7 +37,7 @@ import { createVerifierMemory, senderVerdict, readAuth } from "./sender-check.mj
 import { riskOf, saveAlert, safeFileName, markFromInternet, scanFile } from "./attachment-risk.mjs";
 import { checkPhishing, phishingReasons } from "./phishing.mjs";
 import { createSpamMemory, isSpam, RECENT_DAYS } from "./spam-filter.mjs";
-import { startUpdates } from "./updater.mjs";
+import { startUpdates, createGithubEtagProbe } from "./updater.mjs";
 import { createRequire } from "node:module";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -213,7 +213,7 @@ const pictureMemory = () => (pictures ||= createPictureMemory(path.join(app.getP
 let pictureModeStore = null;
 const pictureMode = () => (pictureModeStore ||= createPictureMode(path.join(app.getPath("userData"), "pictures-mode.json")));
 let win = null;
-let updates = { state: () => null, install: () => false, download: () => false };
+let updates = { state: () => null, install: () => false, download: () => false, check: async () => ({ status: "disabled" }), nudge: () => false };
 let drafts = null;
 const draftStore = () => (drafts ||= createDraftStore(app.getPath("userData")));
 const DRAG_TICK_MS = 8;
@@ -259,6 +259,7 @@ function createWindow() {
   });
   win.removeMenu();
   win.on("blur", stopDrag);
+  win.on("focus", () => updates.nudge?.());
   for (const [event, state] of [["maximize", true], ["unmaximize", false]]) win.on(event, () => win.webContents.send("window:state", state));
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -830,13 +831,19 @@ app.whenReady().then(async () => {
 
   const own = new URL("./private-updates.mjs", import.meta.url);
   if (!fs.existsSync(own)) {
-    updates = startUpdates(how);
+    let probe = null;
+    try {
+      const pub = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).build?.publish?.[0];
+      if (pub?.provider === "github" && pub.owner && pub.repo) probe = createGithubEtagProbe({ owner: pub.owner, repo: pub.repo, prerelease: false });
+    } catch {   }
+    updates = startUpdates({ ...how, probe });
   } else {
     try {
       const { setupPrivateUpdates } = await import(own.href);
       updates = setupPrivateUpdates({ ...how, app, handle, safeStorage, startUpdates, loadUpdater: () => createRequire(import.meta.url)("electron-updater").autoUpdater });
     } catch (e) { how.log(`private updates failed: ${e.message}`); }
   }
+  powerMonitor.on("resume", () => updates.nudge?.());
   createWindow();
   setTimeout(fillSearchIndex, 4000);
   if (!DEMO && !SMOKE_OUT) storage.start();

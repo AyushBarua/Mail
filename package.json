@@ -1,7 +1,7 @@
 {
   "name": "mail",
   "productName": "Mail",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "description": "Mail: a desktop mail app where every outgoing mail carries your own brand kit.",
   "main": "src/main/main.mjs",
