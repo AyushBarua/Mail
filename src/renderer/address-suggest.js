@@ -2,7 +2,17 @@ import { formatAddress } from "./address-format.js";
 
 const MAX_SHOWN = 6;
 
-export const typedPart = (value) => value.slice(value.lastIndexOf(",") + 1).trimStart();
+export function typedPart(value) {
+  const s = String(value || "");
+  let inQuotes = false, cut = -1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && inQuotes) { i++; continue; }
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (ch === "," && !inQuotes) cut = i;
+  }
+  return s.slice(cut + 1).trimStart();
+}
 
 export function suggest(people, typed, already = [], own = "") {
   const q = typed.trim().toLowerCase();
@@ -19,6 +29,7 @@ const format = formatAddress;
 const addressesIn = (value) => (value.match(/[^\s<>,"]+@[^\s<>,"]+/g) || []).map((a) => a.toLowerCase());
 
 export function attachSuggestions(input, getPeople, own, onPick) {
+  const ownAddr = typeof own === "function" ? own : () => own;
   const list = document.createElement("div");
   list.className = "suggest";
   list.setAttribute("role", "listbox");
@@ -31,7 +42,7 @@ export function attachSuggestions(input, getPeople, own, onPick) {
     if (!list.isConnected) input.after(list);
     const value = input.value;
     const typed = typedPart(value);
-    shown = typed.includes("@") && typed.endsWith(">") ? [] : suggest(getPeople(), typed, addressesIn(value.slice(0, value.length - typed.length)), own);
+    shown = typed.includes("@") && typed.endsWith(">") ? [] : suggest(getPeople(), typed, addressesIn(value.slice(0, value.length - typed.length)), ownAddr());
     at = shown.length ? 0 : -1;
     list.replaceChildren(...shown.map((p, i) => {
       const b = document.createElement("button");

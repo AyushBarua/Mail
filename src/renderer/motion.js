@@ -7,20 +7,29 @@ const SETTLED_PX = 0.5;
 export function easeWheel(el) {
   let target = el.scrollTop, shown = el.scrollTop, frame = 0, last = 0, ours = false;
 
+  const stop = () => {
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    ours = false;
+    target = shown = el.scrollTop;
+  };
   const max = () => el.scrollHeight - el.clientHeight;
   const step = (now) => {
+    if (!el.isConnected) { frame = 0; ours = false; return; }
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     shown += (target - shown) * (1 - Math.exp(-DAMPING * dt));
     if (Math.abs(target - shown) < SETTLED_PX) shown = target;
-    ours = true;
+    const before = el.scrollTop;
     el.scrollTop = shown;
+
+    if (el.scrollTop !== before) ours = true;
     frame = shown === target ? 0 : requestAnimationFrame(step);
   };
 
   el.addEventListener("wheel", (e) => {
     if (REDUCED_MOTION.matches || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
     const delta = e.deltaMode === 1 ? e.deltaY * LINE_PX : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
+    if (!frame) target = shown = el.scrollTop;
     const next = Math.max(0, Math.min(max(), target + delta));
     if (next === target && (next === 0 || next === max())) return;
     e.preventDefault();
@@ -30,8 +39,12 @@ export function easeWheel(el) {
 
   el.addEventListener("scroll", () => {
     if (ours) { ours = false; return; }
+
+    if (frame && Math.abs(el.scrollTop - shown) > 2) { cancelAnimationFrame(frame); frame = 0; }
     if (!frame) target = shown = el.scrollTop;
   });
+
+  return stop;
 }
 
 const GROUPS = [

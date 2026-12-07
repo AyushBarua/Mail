@@ -86,7 +86,7 @@ export function settingsPage(ctx) {
     h("div", { class: "actions" },
       h("button", { onclick: () => (location.hash = `#template/${t.id}`) }, "Edit"),
       h("button", { class: "danger", onclick: () => removeTemplate(ctx, t) }, "Remove"))));
-  return h("div", { class: "page" },
+  const page = h("div", { class: "page" },
     h("h1", {}, "Settings"),
     h("p", { class: "lead" }, "Accounts, brand kits and templates."),
     h("h2", {}, "Accounts"),
@@ -105,6 +105,8 @@ export function settingsPage(ctx) {
     ...templates,
     h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => (location.hash = "#template/new") }, "New template")),
   );
+  import("./private-settings.js").then((m) => m.addPrivateSettings(page), () => {});
+  return page;
 }
 
 async function removeKit(ctx, k) {
@@ -114,9 +116,7 @@ async function removeKit(ctx, k) {
 
 async function removeTemplate(ctx, t) {
   if (!confirm(`Remove the template "${t.name}"?`)) return;
-  await api.removeTemplate(t.id);
-  await ctx.refreshTemplates();
-  ctx.rerender();
+  try { await api.removeTemplate(t.id); await ctx.refreshTemplates(); ctx.rerender(); } catch (e) { alert(e.message); }
 }
 
 function googleMark() {
@@ -143,9 +143,12 @@ function googleMark() {
 export function accountPage(ctx, id) {
   const acc = id === "new" ? null : ctx.accounts.find((a) => a.id === id);
   if (acc) {
+    const lead = acc.auth === "google"
+      ? "This account signs in with Google. Leave the password empty to keep Google sign-in, or enter an app password to switch to password sign-in."
+      : "Leave the password empty to keep the saved one.";
     return h("div", { class: "page" },
       h("h1", {}, "Edit account"),
-      h("p", { class: "lead" }, "Leave the password empty to keep the saved one."),
+      h("p", { class: "lead" }, lead),
       accountForm(ctx, acc));
   }
 
@@ -161,6 +164,9 @@ export function accountPage(ctx, id) {
     manual.elements.password.value = passwordInput.value;
     if (!manual.elements.name.value) manual.elements.name.value = ctx.accounts[0]?.name || "";
   };
+  emailInput.addEventListener("input", () => {
+    if (!manual.hidden && manual.elements.email.closest("label").hidden) manual.elements.email.value = emailInput.value.trim();
+  });
   const showPassword = h("button", { type: "button", class: "reveal", "aria-pressed": "false", "aria-label": "Show password" }, "Show");
   showPassword.addEventListener("click", () => {
     const shown = passwordInput.type === "password";
@@ -171,6 +177,7 @@ export function accountPage(ctx, id) {
   });
   const googleButton = h("button", { type: "button", class: "provider" }, googleMark(), "Google");
   googleButton.addEventListener("click", () => googleSignIn());
+  const setAuthBusy = (on) => { signInButton.disabled = on; googleButton.disabled = on; };
   const signIn = h("form", { class: "sign-in" },
     h("h1", {}, "Sign in"),
     h("p", { class: "sub" }, "Add a mail account. Its settings are found for you."),
@@ -183,13 +190,14 @@ export function accountPage(ctx, id) {
     h("button", { type: "button", class: "link-button manual-link", onclick: () => showManual(null) }, "Enter the server settings yourself"));
   signIn.addEventListener("submit", async (e) => {
     e.preventDefault();
-    signInButton.disabled = true;
+    setAuthBusy(true);
     status.replaceChildren("Signing in...");
     try {
       const r = await api.signIn({ email: emailInput.value, password: passwordInput.value, name: ctx.accounts[0]?.name || "", brandId: ctx.kits.find((k) => !k.broken)?.id || "" });
+      if (!signIn.isConnected) return;
       if (r.ok) {
         await ctx.refresh();
-        location.hash = `#mail/${r.account.id}/INBOX`;
+        if (signIn.isConnected) location.hash = `#mail/${r.account.id}/INBOX`;
         return;
       }
 
@@ -201,27 +209,31 @@ export function accountPage(ctx, id) {
         help ? h("div", {}, `${help.note} `, h("a", { href: help.url, target: "_blank", rel: "noopener noreferrer" }, "Make an app password")) : "",
         h("button", { type: "button", class: "link-button", onclick: () => showManual(r.found) }, "Enter the server settings yourself"));
     } catch (err) {
-      status.replaceChildren(h("div", { class: "bad" }, err.message));
+      if (signIn.isConnected) status.replaceChildren(h("div", { class: "bad" }, err.message));
     } finally {
-      signInButton.disabled = false;
+      setAuthBusy(false);
     }
   });
 
   async function googleSignIn() {
-    googleButton.disabled = true;
-    status.replaceChildren("Finish signing in on the Google page that opened in your browser, then come back here.");
+    setAuthBusy(true);
+    status.replaceChildren(
+      "Finish signing in on the Google page that opened in your browser, then come back here. ",
+      h("button", { type: "button", class: "link-button", onclick: () => api.cancelGoogleSignIn?.().catch(() => {}) }, "Cancel"),
+    );
     try {
       const g = await api.googleSignIn({ email: emailInput.value, name: ctx.accounts[0]?.name || "", brandId: ctx.kits.find((k) => !k.broken)?.id || "" });
+      if (!signIn.isConnected) return;
       if (g.ok) {
         await ctx.refresh();
-        location.hash = `#mail/${g.account.id}/INBOX`;
+        if (signIn.isConnected) location.hash = `#mail/${g.account.id}/INBOX`;
         return;
       }
       status.replaceChildren(h("div", { class: "bad" }, g.error));
     } catch (err) {
-      status.replaceChildren(h("div", { class: "bad" }, err.message));
+      if (signIn.isConnected) status.replaceChildren(h("div", { class: "bad" }, err.message));
     } finally {
-      googleButton.disabled = false;
+      setAuthBusy(false);
     }
   }
 
@@ -230,7 +242,7 @@ export function accountPage(ctx, id) {
     googleButton.classList.add("nudge");
     googleButton.focus();
     status.replaceChildren(
-      h("div", {}, "Google does not take your password from mail apps. Use the Google button above; your password stays with Google."),
+      h("div", {}, "Google does not take your password from mail apps. Use the Google button below; your password stays with Google."),
       help ? h("div", { class: "hint" }, "Or use an app password: ", h("a", { href: help.url, target: "_blank", rel: "noopener noreferrer" }, "make one"), " and type it as the password.") : "");
   }
 
@@ -245,9 +257,7 @@ export function accountPage(ctx, id) {
 
 async function removeAccount(ctx, a) {
   if (!confirm(`Remove ${a.email} from Mail? This only removes it from this app; no mail is deleted on the server.`)) return;
-  await api.removeAccount(a.id);
-  await ctx.refresh();
-  ctx.rerender();
+  try { await api.removeAccount(a.id); await ctx.refresh(); ctx.rerender(); } catch (e) { alert(e.message); }
 }
 
 function serverFields(prefix, title, s) {
@@ -355,6 +365,15 @@ function accountForm(ctx, acc) {
     advanced,
     h("div", { class: "actions" },
       h("button", { type: "button", onclick: test }, "Test connection"),
+      acc?.auth === "google" ? h("button", { type: "button", onclick: async () => {
+        busy(true, "Finish signing in with Google in your browser...");
+        try {
+          const g = await api.googleSignIn({ email: acc.email, name: acc.name, brandId: acc.brandId });
+          if (g.ok) { await ctx.refresh(); location.hash = "#settings"; return; }
+          status.replaceChildren(h("div", { class: "bad" }, g.error));
+        } catch (err) { status.replaceChildren(h("div", { class: "bad" }, err.message)); }
+        finally { busy(false); }
+      } }, "Sign in with Google again") : null,
       h("button", { type: "submit", class: "primary" }, acc ? "Save changes" : "Save account"),
       acc ? h("button", { type: "button", onclick: () => (location.hash = "#settings") }, "Cancel") : null,
     ),
@@ -366,7 +385,7 @@ function accountForm(ctx, acc) {
     const f = form.elements;
     f.email.value = email;
 
-    f.email.closest("label").hidden = true;
+    f.email.closest("label").hidden = Boolean(email);
     presetSelect.closest("label").hidden = Boolean(r.found);
     if (!r.found) {
       presetSelect.value = "custom";

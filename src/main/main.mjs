@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell } from "electron";
 import { simpleParser } from "mailparser";
 import { createPictureCache, pictureUrls } from "./picture-cache.mjs";
 import crypto from "node:crypto";
@@ -19,7 +19,7 @@ import { createCache } from "./mail-cache.mjs";
 import { createDemo, DEMO_ACCOUNT } from "./demo-mailbox.mjs";
 import * as viewer from "./viewer.mjs";
 import * as kits from "./kits.mjs";
-import { cleanKit } from "./kit-schema.mjs";
+import { cleanKit, browserCopyReady } from "./kit-schema.mjs";
 import { renderMail } from "./compose.mjs";
 import { testUpload } from "./browser-copy.mjs";
 import { createOutgoing, rememberPicked } from "./outgoing.mjs";
@@ -38,6 +38,7 @@ import { riskOf, saveAlert, safeFileName, markFromInternet, scanFile } from "./a
 import { checkPhishing, phishingReasons } from "./phishing.mjs";
 import { createSpamMemory, isSpam, RECENT_DAYS } from "./spam-filter.mjs";
 import { startUpdates } from "./updater.mjs";
+import { createRequire } from "node:module";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -51,7 +52,9 @@ const SMOKE_CLICK = arg("smoke-click") || "";
 
 const SMOKE_SCRIPT = arg("smoke-script") || "";
 
-const DEMO = arg("demo") !== null;
+const TEST_APP = app.getName() === "Mail Test";
+const DEMO = arg("demo") !== null || TEST_APP;
+const TEST_MAILS = TEST_APP ? path.join(app.getPath("home"), "Documents", "Mail-testing", "sample-mails.json") : "";
 
 if (!SMOKE_OUT && !app.requestSingleInstanceLock()) app.quit();
 viewer.registerScheme();
@@ -181,7 +184,7 @@ async function whyOf(id, folder, m, match, withText) {
   }
   return whyLine(m, match, text);
 }
-const box = DEMO ? createDemo() : createImap(async (id) => accounts.connectionFor(id), mailCache);
+const box = DEMO ? createDemo(TEST_MAILS) : createImap(async (id) => accounts.connectionFor(id), mailCache);
 
 const demoAccount = () => ({ ...DEMO_ACCOUNT, brandId: kits.list().find((k) => !k.broken)?.id || "" });
 
@@ -194,7 +197,7 @@ function withSender(id, page) {
   return { ...page, threads: page.threads.map((t) => ({ ...t, messages: t.messages.map((m) => ({ ...m, sender: senderVerdict(m.auth, verifier) })) })) };
 }
 const sorted = (id, page) => (DEMO ? page : withSender(id, sorter.sortPage(id, ownAddress(id), page)));
-const outgoing = createOutgoing({ box, demo: DEMO, demoAccount });
+const outgoing = createOutgoing({ box, demo: DEMO, demoAccount, draftStore: () => draftStore() });
 
 const storage = createStorage({
   box, cache: mailCache,
@@ -210,7 +213,7 @@ const pictureMemory = () => (pictures ||= createPictureMemory(path.join(app.getP
 let pictureModeStore = null;
 const pictureMode = () => (pictureModeStore ||= createPictureMode(path.join(app.getPath("userData"), "pictures-mode.json")));
 let win = null;
-let updates = { state: () => null, install: () => false };
+let updates = { state: () => null, install: () => false, download: () => false };
 let drafts = null;
 const draftStore = () => (drafts ||= createDraftStore(app.getPath("userData")));
 const DRAG_TICK_MS = 8;
@@ -314,7 +317,7 @@ const knownAccount = (id) => {
 };
 
 const person = (a) => ({ name: a?.name || "", address: (a?.address || "").toLowerCase() });
-const people = (field) => (field?.value || []).map(person);
+const people = (field) => (field?.value || []).flatMap((a) => (Array.isArray(a?.group) ? a.group : [a])).filter((a) => a?.address).map(person);
 
 function kitPicturesFor(senderName) {
   const usable = kits.list().filter((k) => !k.broken);
@@ -355,7 +358,7 @@ async function openMessage(id, folder, n, peek) {
     references: [].concat(parsed.references || []),
     replyTo: people(parsed.replyTo),
     text: plainText(parsed),
-    draft: draftFromParsed(parsed, true),
+    draft: draftFromParsed(parsed, true, plainText(parsed)),
     ...chatParts(parsed),
     smart: smartParts(parsed, id),
   };
@@ -390,7 +393,8 @@ function chatParts(parsed) {
 const SAMPLE_BODY = "Hello Alex,\n\nThis is how a mail looks with this brand kit. A [link](https://example.com) looks like this.\n\nRegards,";
 
 function kitPreview(id, raw) {
-  const saved = id ? kits.get(id) : null;
+  let saved = null;
+  if (id) { try { saved = kits.get(id); } catch { saved = null; } }
   const kit = { id: id || "", ...cleanKit({ ...raw, images: saved?.images || {} }) };
   const image = saved ? kits.imageResolver({ ...kit, id }, "preview") : () => null;
   const { html } = renderMail({ kit, body: SAMPLE_BODY, subject: "Sample", image, browserUrl: kit.browserCopy.enabled && kit.browserCopy.publicBase ? `${kit.browserCopy.publicBase}xxxxxxxxxxxx/` : "" });
@@ -490,6 +494,7 @@ function registerWindowHandlers() {
 
   handle("update:state", () => updates.state());
   handle("update:install", () => updates.install());
+  handle("update:download", () => updates.download());
 
   handle("window:close", () => win?.close());
   handle("window:minimize", () => win?.minimize());
@@ -578,22 +583,37 @@ function registerSignInHandlers() {
     return { ok: true, account: accounts.save({ ...clean, password }) };
   });
 
+  let googleAuth = null;
+  handle("accounts:cancelGoogleSignIn", () => { googleAuth?.abort(); googleAuth = null; return true; });
   handle("accounts:googleSignIn", async (draft) => {
-    const typed = String(draft?.email ?? "").trim().toLowerCase();
-    const r = await signInWithGoogle({ ...accounts.googleClient(), loginHint: typed, openBrowser: (url) => shell.openExternal(url), fetchJson: postForm });
-    const email = r.email || typed;
-    const clean = cleanAccount({
-      name: r.name || String(draft?.name ?? "").trim() || email.split("@")[0], email, user: email,
-      preset: "gmail", imap: accounts.PRESETS.gmail.imap, smtp: accounts.PRESETS.gmail.smtp, brandId: draft?.brandId,
-    });
-    win?.focus();
-    const test = await testAccount({ ...clean, accessToken: r.accessToken });
-    if (!test.imap.ok || !test.smtp.ok) return { ok: false, error: (test.imap.ok ? test.smtp : test.imap).error };
+    googleAuth?.abort();
+    const ctrl = new AbortController();
+    googleAuth = ctrl;
+    try {
+      const typed = String(draft?.email ?? "").trim().toLowerCase();
+      const r = await signInWithGoogle({ ...accounts.googleClient(), loginHint: typed, openBrowser: (url) => shell.openExternal(url), fetchJson: postForm, signal: ctrl.signal });
+      const email = r.email || typed;
+      const clean = cleanAccount({
+        name: r.name || String(draft?.name ?? "").trim() || email.split("@")[0], email, user: email,
+        preset: "gmail", imap: accounts.PRESETS.gmail.imap, smtp: accounts.PRESETS.gmail.smtp, brandId: draft?.brandId,
+      });
+      win?.focus();
+      const test = await testAccount({ ...clean, accessToken: r.accessToken });
+      if (!test.imap.ok || !test.smtp.ok) return { ok: false, error: (test.imap.ok ? test.smtp : test.imap).error };
 
-    const known = accounts.list().find((a) => a.email === clean.email && a.auth === "google");
-    const saved = accounts.save({ ...clean, ...(known ? { id: known.id, brandId: clean.brandId || known.brandId } : {}), password: r.refreshToken, auth: "google" });
-    accounts.rememberGoogleToken(saved.id, r.accessToken, r.expiresIn);
-    return { ok: true, account: saved };
+      const known = accounts.list().find((a) => a.email === clean.email);
+      const saved = accounts.save({
+        ...clean,
+        ...(known ? { id: known.id, name: known.name || clean.name, brandId: known.brandId } : {}),
+        password: r.refreshToken,
+        auth: "google",
+      });
+      accounts.rememberGoogleToken(saved.id, r.accessToken, r.expiresIn);
+      if (known) await box.close(saved.id).catch(() => {});
+      return { ok: true, account: saved };
+    } finally {
+      if (googleAuth === ctrl) googleAuth = null;
+    }
   });
 }
 
@@ -700,7 +720,26 @@ function registerSettingsHandlers() {
   handle("kits:remove", (id) => kits.remove(str(id, "kit")));
   handle("kits:import", async () => { const dir = await pickFolder("Pick the brand kit folder (it has brand.json in it)"); return dir ? kits.importFolder(dir) : null; });
   handle("kits:export", async (id) => { const dir = await pickFolder("Pick where to save a copy of the kit"); return dir ? kits.exportFolder(str(id, "kit"), dir) : null; });
-  handle("kits:testUpload", async (id) => { const kit = kits.get(str(id, "kit")); await testUpload(kit, kits.secretFor(kit.id)); return true; });
+  handle("kits:testUpload", async (id, raw) => {
+    const kitId = str(id, "kit");
+    let saved = null;
+    try { saved = kits.get(kitId); } catch { saved = null; }
+    const kit = raw && typeof raw === "object" ? { id: kitId, ...cleanKit(raw) } : saved;
+    if (!kit) throw new Error("That brand kit could not be read.");
+    if (!browserCopyReady({ ...kit, browserCopy: { ...kit.browserCopy, enabled: true } })) {
+      throw new Error("Fill in the public address, Cloudflare account id, bucket, and R2 access key id first.");
+    }
+    const typedSecret = typeof raw?.secret === "string" ? raw.secret.trim() : "";
+    let secret = typedSecret;
+    if (!secret) {
+      if (saved && (saved.browserCopy.accountId !== kit.browserCopy.accountId || saved.browserCopy.bucket !== kit.browserCopy.bucket || saved.browserCopy.accessKeyId !== kit.browserCopy.accessKeyId)) {
+        throw new Error("The R2 bucket or account settings changed. Enter the R2 secret access key to test them.");
+      }
+      secret = kits.secretFor(kitId);
+    }
+    await testUpload(kit, secret);
+    return true;
+  });
 
   handle("templates:list", () => templates.list());
   handle("templates:save", (t) => templates.save(t || {}));
@@ -730,7 +769,15 @@ function registerComposeHandlers() {
   handle("compose:pickFiles", async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(win, { properties: ["openFile", "multiSelections"] });
     if (canceled) return [];
-    return filePaths.map((f) => { rememberPicked(f); return { path: f, name: path.basename(f), size: fs.statSync(f).size }; });
+    const out = [];
+    for (const f of filePaths) {
+      let stat;
+      try { stat = fs.statSync(f); }
+      catch { throw new Error(`Could not read "${path.basename(f)}". Check that the file is available on this computer.`); }
+      rememberPicked(f);
+      out.push({ path: f, name: path.basename(f), size: stat.size });
+    }
+    return out;
   });
 
   handle("mail:people", (id) => (box.knownPeople ? box.knownPeople(knownAccount(id)) : []));
@@ -766,19 +813,30 @@ function removeOldSavedMail() {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
 
   nativeTheme.themeSource = "light";
   startupLog();
   if (!DEMO) removeOldSavedMail();
   if (!DEMO) accounts.keepGoogleClient();
   templates = createTemplates(app.getPath("userData"));
-  lockPermissions(); viewer.serve(); registerHandlers(); createWindow();
-  setTimeout(fillSearchIndex, 4000);
-  if (!DEMO && !SMOKE_OUT) storage.start();
-  updates = startUpdates({
-    enabled: app.isPackaged && !DEMO && !SMOKE_OUT,
+  lockPermissions(); viewer.serve(); registerHandlers();
+  const how = {
+    enabled: app.isPackaged && (!DEMO || TEST_APP) && !SMOKE_OUT,
     send: (state) => { if (win && !win.isDestroyed()) win.webContents.send("update:ready", state); },
     log: (msg) => { try { fs.appendFileSync(path.join(app.getPath("userData"), "mail.log"), `${new Date().toISOString()} ${msg}\n`); } catch {   } },
-  });
+  };
+
+  const own = new URL("./private-updates.mjs", import.meta.url);
+  if (!fs.existsSync(own)) {
+    updates = startUpdates(how);
+  } else {
+    try {
+      const { setupPrivateUpdates } = await import(own.href);
+      updates = setupPrivateUpdates({ ...how, app, handle, safeStorage, startUpdates, loadUpdater: () => createRequire(import.meta.url)("electron-updater").autoUpdater });
+    } catch (e) { how.log(`private updates failed: ${e.message}`); }
+  }
+  createWindow();
+  setTimeout(fillSearchIndex, 4000);
+  if (!DEMO && !SMOKE_OUT) storage.start();
 });

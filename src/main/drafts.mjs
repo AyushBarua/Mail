@@ -35,9 +35,10 @@ export function draftRaw(acc, draft, draftId) {
   return mail.build();
 }
 
-const list = (a) => (a?.value || []).map(formatAddress).join(", ");
+const flat = (a) => (a?.value || []).flatMap((x) => (Array.isArray(x?.group) ? x.group : [x])).filter((x) => x?.address);
+const list = (a) => flat(a).map(formatAddress).filter(Boolean).join(", ");
 
-export function draftFromParsed(parsed, isDraftsFolder) {
+export function draftFromParsed(parsed, isDraftsFolder, fallbackText = "") {
   const raw = parsed?.headers?.get?.(DRAFT_HEADER);
   if (!raw && !isDraftsFolder) return null;
   let extra = {};
@@ -45,7 +46,7 @@ export function draftFromParsed(parsed, isDraftsFolder) {
   return {
     to: list(parsed.to), cc: list(parsed.cc), bcc: list(parsed.bcc),
     subject: String(parsed.subject || ""),
-    body: String(parsed.text || "").replace(/\s+$/, ""),
+    body: String(parsed.text || fallbackText || "").replace(/\s+$/, ""),
     format: extra.format === "poster" ? "poster" : "letter",
     title: typeof extra.title === "string" ? extra.title : "",
     copyId: typeof extra.copyId === "string" ? extra.copyId : "",

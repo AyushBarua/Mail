@@ -28,7 +28,7 @@ function parts(kit) {
   return {
     inline,
     para: (html) => `<p class="bp" style="margin:0 0 18px;font:400 16px/1.7 ${f.sans};color:${c.text};${wrap}">${html}</p>`,
-    listItem: (html) => `<p class="bp" style="margin:0 0 14px;font:400 16px/1.65 ${f.sans};color:${c.text};${wrap}">${html}</p>`,
+    listItem: (html) => `<p class="bp" style="margin:0 0 12px;padding-left:20px;text-indent:-14px;font:400 16px/1.65 ${f.sans};color:${c.text};${wrap}">&bull;&nbsp;${html}</p>`,
     label: (t) => `<p class="bp" style="margin:28px 0 12px;font:700 12px/1.4 ${f.sans};letter-spacing:0.16em;text-transform:uppercase;color:${c.link};">${t}</p>`,
     cardHeading: (t, atTop) => `<h2 style="margin:${atTop ? 0 : 28}px 0 14px;font:700 24px/1.25 ${f.sans};letter-spacing:-0.01em;color:${c.headline[0]};">${t}</h2>`,
     subHeading: (t) => `<h3 style="margin:26px 0 10px;font:700 18px/1.3 ${f.sans};letter-spacing:-0.005em;color:${c.headline[0]};">${t}</h3>`,
@@ -37,21 +37,21 @@ function parts(kit) {
   };
 }
 
-export function bodyParts(text, p) {
+export function bodyParts(text, p, { poster = true } = {}) {
   const intro = [], sections = [], closing = [];
   let cur = null, ended = false;
   const put = (html) => (cur ? cur.parts : ended ? closing : intro).push(html);
   const take = (chunk) => chunk.split("\n").slice(1).join("\n").trim();
   for (let chunk of String(text || "").split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean)) {
     let first = chunk.split("\n")[0];
-    if (/^###(\s|$)/.test(first)) {
+    if (poster && /^###(\s|$)/.test(first)) {
       const t = first.replace(/^###\s*/, "").trim();
       if (t) { cur = { title: p.inline(t), parts: [] }; sections.push(cur); ended = false; } else { cur = null; ended = true; }
       chunk = take(chunk);
       if (!chunk) continue;
       first = chunk.split("\n")[0];
     }
-    if (/^####\s+\S/.test(first)) { put(p.subHeading(p.inline(first.replace(/^####\s+/, "")))); chunk = take(chunk); if (!chunk) continue; first = chunk.split("\n")[0]; }
+    if (poster && /^####\s+\S/.test(first)) { put(p.subHeading(p.inline(first.replace(/^####\s+/, "")))); chunk = take(chunk); if (!chunk) continue; first = chunk.split("\n")[0]; }
     if (/^##\s+\S/.test(first)) { put(p.label(p.inline(first.replace(/^##\s+/, "")))); chunk = take(chunk); if (!chunk) continue; }
     const lines = chunk.split("\n").map((l) => l.trim()).filter(Boolean);
     if (lines.every((l) => /^-\s+\S/.test(l))) lines.forEach((l) => put(p.listItem(p.inline(l.replace(/^-\s+/, "")))));
@@ -152,7 +152,7 @@ ${content}
 export function renderMail({ kit, format = "letter", title = "", body, subject = "", date = new Date(), image = () => null, browserUrl = "", web = false }) {
   const c = kit.colors;
   const p = parts(kit);
-  const { intro, sections, closing } = bodyParts(body, p);
+  const { intro, sections, closing } = bodyParts(body, p, { poster: format === "poster" });
   const lines = format === "poster" ? titleLines(title) : [];
   const name = kit.senderName || kit.name;
   const heroImg = image("hero");

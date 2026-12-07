@@ -7,8 +7,9 @@ const PREVIEW_DELAY_MS = 350;
 const SERVER_SAVE_MS = 4000;
 const LOCAL_KEY = "mail.draft";
 
-const empty = (account) => ({ account, to: "", cc: "", bcc: "", subject: "", format: "letter", title: "", body: "", files: [], inReplyTo: "", references: "", copyId: "", draftId: "" });
-const hasWriting = (d) => Boolean(d && (d.to || d.subject || String(d.body || "").trim()));
+const newLocalId = () => (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+const empty = (account) => ({ localId: newLocalId(), account, to: "", cc: "", bcc: "", subject: "", format: "letter", title: "", body: "", files: [], inReplyTo: "", references: "", copyId: "", draftId: "" });
+const hasWriting = (d) => Boolean(d && (d.to || d.cc || d.bcc || d.subject || d.title || String(d.body || "").trim() || d.files?.length || d.missing?.length));
 
 function keepLocal(d) {
   api.keepDraftLocal(hasWriting(d) ? { ...d, files: [], missing: [...(d.missing || []), ...(d.files || []).map((f) => f.name)] } : null).catch(() => {   });
@@ -23,7 +24,8 @@ function readLocal() {
 }
 
 let draft = readLocal();
-const inFlight = new WeakSet();
+const sendState = new WeakMap();
+let activeComposeRoot = null;
 
 export function setDraft(d) { draft = { ...empty(d.account), ...d }; keepLocal(draft); }
 export const hasDraft = () => hasWriting(draft);
@@ -31,22 +33,34 @@ export const currentDraftId = () => draft?.draftId || "";
 
 function dropDraft(d) {
   if (d?.draftId) api.removeDraft(d.account, d.draftId).catch(() => {});
+  if (d?.replaces) api.move(d.account, d.replaces.path, [d.replaces.uid], "trash").catch(() => {});
   if (draft === d) draft = null;
   keepLocal(null);
 }
 
-const firstName = (p) => (p?.name || "").split(/\s+/)[0] || "";
+function firstName(p) {
+  const raw = String(p?.name || "").trim();
+  if (!raw) return "";
+  const part = raw.includes(",") ? raw.split(",")[1]?.trim().split(/\s+/)[0] : raw.split(/\s+/)[0];
+  return (part || "").replace(/^["'()]+|["'(),.:;!?]+$/g, "");
+}
 const hasPrefix = (s, re) => re.test(String(s || "").trim());
 
 export function replyDraft(account, msg, all) {
-  const own = account.email;
-  const target = msg.replyTo?.[0] || (msg.from?.[0]?.address === own ? msg.to?.[0] : msg.from?.[0]);
-  const others = all ? [...(msg.from || []), ...(msg.to || []), ...(msg.cc || [])].filter((p) => p.address !== own && p.address !== target?.address) : [];
-  const fmt = (list) => [...new Map(list.map((p) => [p.address, p])).values()].map(formatAddress).join(", ");
-  const name = firstName(target);
+  const own = String(account.email || "").toLowerCase();
+  const valid = (list) => (list || []).filter((p) => p?.address);
+  const replyTos = valid(msg.replyTo).filter((p) => p.address.toLowerCase() !== own);
+  const froms = valid(msg.from);
+  const tos = valid(msg.to);
+  const primary = replyTos.length ? replyTos : [froms[0]?.address?.toLowerCase() === own ? tos[0] : froms[0]].filter(Boolean);
+  const primarySet = new Set(primary.map((p) => p.address.toLowerCase()));
+  const pool = replyTos.length ? [...tos, ...valid(msg.cc)] : [...froms, ...tos, ...valid(msg.cc)];
+  const others = all ? pool.filter((p) => p.address.toLowerCase() !== own && !primarySet.has(p.address.toLowerCase())) : [];
+  const fmt = (list) => [...new Map(list.map((p) => [p.address.toLowerCase(), p])).values()].map(formatAddress).filter(Boolean).join(", ");
+  const name = firstName(primary[0]);
   return {
     account: account.id,
-    to: target ? fmt([target]) : "",
+    to: fmt(primary),
     cc: fmt(others),
     subject: hasPrefix(msg.subject, /^re\s*:/i) ? msg.subject : `Re: ${msg.subject || ""}`,
     format: "letter",
@@ -57,20 +71,28 @@ export function replyDraft(account, msg, all) {
 }
 
 export function forwardDraft(account, msg) {
-  const who = (list) => (list || []).map(formatAddress).join(", ");
+  const who = (list) => (list || []).map(formatAddress).filter(Boolean).join(", ");
 
   const original = String(msg.text || "").replace(/\[(image|cid):[^\]\n]*\]/gi, "").trim();
+  const dt = msg.date ? new Date(msg.date) : null;
+  const dateText = dt && !Number.isNaN(dt.getTime()) ? dt.toLocaleString("en-GB") : "";
   return {
     account: account.id,
     subject: hasPrefix(msg.subject, /^(fwd?|fw)\s*:/i) ? msg.subject : `Fwd: ${msg.subject || ""}`,
     format: "letter",
-    body: `\n\n## Forwarded message\n\nFrom: ${who(msg.from)}\nDate: ${new Date(msg.date).toLocaleString("en-GB")}\nSubject: ${msg.subject || ""}\nTo: ${who(msg.to)}\n\n${original}`,
+    body: `\n\n## Forwarded message\n\nFrom: ${who(msg.from)}${dateText ? `\nDate: ${dateText}` : ""}\nSubject: ${msg.subject || ""}\nTo: ${who(msg.to)}\n\n${original}`,
   };
 }
 
-export function composePage(ctx) {
+export function composePage(ctx, { dirtyStart = false } = {}) {
 
-  if (!draft || !ctx.accounts.some((a) => a.id === draft.account)) draft = empty((ctx.currentAccount?.() || ctx.accounts[0]).id);
+  const fallbackAcc = (ctx.currentAccount?.() || ctx.accounts[0]).id;
+  if (!draft) draft = empty(fallbackAcc);
+  else if (!ctx.accounts.some((a) => a.id === draft.account)) {
+
+    draft = { ...draft, account: fallbackAcc, draftId: "", replaces: null };
+    keepLocal(draft);
+  }
   const d = draft;
   const field = (label, input) => h("label", {}, h("span", {}, label), input);
   const input = (key, props = {}) => {
@@ -111,7 +133,7 @@ export function composePage(ctx) {
   loadPeople();
   const own = () => ctx.accounts.find((a) => a.id === d.account)?.email || "";
   for (const [key, el] of [["to", toInput], ["cc", ccInput], ["bcc", bccInput]]) {
-    attachSuggestions(el, () => people, own(), (value) => { d[key] = value; changed(); });
+    attachSuggestions(el, () => people, own, (value) => { d[key] = value; changed(); });
   }
   copies.hidden = !(d.cc || d.bcc);
   const body = input("body", { multiline: true, rows: 14, spellcheck: "true", placeholder: "Write here. A blank line starts a new paragraph." });
@@ -119,11 +141,12 @@ export function composePage(ctx) {
   function useTemplate(id) {
     const t = ctx.templates.find((x) => x.id === id);
     templateSelect.value = "";
-    if (!t) return;
+    if (!t || sendState.get(d)) return;
     if (d.body.trim() && !confirm(`Replace what you have written with the "${t.name}" template?`)) return;
+    cleanup();
     Object.assign(d, { format: t.format, title: t.title, subject: t.subject || d.subject, body: t.body });
     keepLocal(d);
-    composeRoot.replaceWith(composePage(ctx));
+    composeRoot.replaceWith(composePage(ctx, { dirtyStart: true }));
   }
 
   function drawFiles() {
@@ -140,24 +163,28 @@ export function composePage(ctx) {
 
   const savedNote = h("p", { class: "note draft-note" });
   let saveTimer = null, saving = null, dirty = false;
-  function changed() { keepLocal(d); schedule(); saveSoon(); }
+  function changed() { if (sendState.get(d)) return; keepLocal(d); schedule(); saveSoon(); }
   function saveSoon() { dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, SERVER_SAVE_MS); }
   function stopSaving() { clearTimeout(saveTimer); dirty = false; }
   async function saveNow() {
     clearTimeout(saveTimer);
-    if (!dirty || !hasWriting(d) || draft !== d) return;
+    if (!dirty || !hasWriting(d) || draft !== d || sendState.get(d)) return;
     if (saving) { await saving.catch(() => {}); return saveNow(); }
     dirty = false;
     savedNote.textContent = "Saving the draft...";
-    saving = api.saveDraft(d.account, { ...d, files: [] });
+    const saveAcc = d.account;
+    saving = api.saveDraft(saveAcc, { ...d, files: [] });
     try {
       const r = await saving;
-      if (draft !== d) { api.removeDraft(d.account, r.draftId).catch(() => {}); return; }
+      if (draft !== d || d.account !== saveAcc || sendState.get(d) === "sent") {
+        api.removeDraft(saveAcc, r.draftId).catch(() => {});
+        return;
+      }
       d.draftId = r.draftId;
       if (d.replaces) {
         const old = d.replaces;
         d.replaces = null;
-        api.move(d.account, old.path, [old.uid], "trash").catch(() => {});
+        api.move(saveAcc, old.path, [old.uid], "trash").catch(() => {});
       }
       keepLocal(d);
       savedNote.textContent = `Draft saved in ${r.savedIn} at ${new Date().toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}.`;
@@ -175,8 +202,14 @@ export function composePage(ctx) {
     loadPeople();
     changed();
   }
+  const onLeave = () => { if (dirty) saveNow(); cleanup(); };
+  function cleanup() {
+    clearTimeout(timer);
+    clearTimeout(saveTimer);
+    window.removeEventListener("hashchange", onLeave);
+  }
 
-  window.addEventListener("hashchange", () => { if (dirty) saveNow(); }, { once: true });
+  window.addEventListener("hashchange", onLeave);
   async function refresh() {
     const mine = ++seq;
     try {
@@ -193,19 +226,23 @@ export function composePage(ctx) {
   }
 
   const busy = (on, text) => {
-    for (const b of composeRoot.querySelectorAll(".compose-actions button")) b.disabled = on;
-    if (text !== undefined) status.replaceChildren(text);
+    const root = activeComposeRoot?.isConnected ? activeComposeRoot : composeRoot;
+    for (const el of root.querySelectorAll(".compose-form button, .compose-form input, .compose-form textarea, .compose-form select")) el.disabled = on;
+    if (text !== undefined) (root.querySelector(".status") || status).replaceChildren(text);
   };
 
   async function send(test) {
-    if (inFlight.has(d)) { status.replaceChildren("This mail is already being sent."); return; }
-    inFlight.add(d);
-    try { await sendNow(test); } finally { inFlight.delete(d); }
+    if (sendState.get(d) === "sending") { status.replaceChildren("This mail is already being sent."); return; }
+    if (!test && sendState.get(d) === "sent") { status.replaceChildren("This mail has already been sent."); return; }
+    sendState.set(d, "sending");
+    try { await sendNow(test); }
+    finally { if (sendState.get(d) === "sending") sendState.delete(d); }
   }
 
   async function sendNow(test) {
     if (d.missing?.length) { status.replaceChildren(h("div", { class: "bad" }, `Attach these again or remove them first: ${d.missing.join(", ")}`)); return; }
     const acc = ctx.accounts.find((a) => a.id === d.account);
+    if (!acc) { status.replaceChildren(h("div", { class: "bad" }, "That account no longer exists.")); return; }
     const issues = await api.problems(test ? { ...d, to: acc.email, cc: "", bcc: "" } : d);
     if (issues.length) { status.replaceChildren(...issues.map((x) => h("div", { class: "bad" }, x))); return; }
     const lines = test
@@ -213,28 +250,43 @@ export function composePage(ctx) {
       : [`Send this mail from ${acc.email}?`, "", `To: ${d.to}`, d.cc && `Cc: ${d.cc}`, d.bcc && `Bcc: ${d.bcc}`, `Subject: ${d.subject}`, d.files.length > 0 && `Files: ${d.files.map((f) => f.name).join(", ")}`];
     if (!confirm(lines.filter((x) => x !== false && x !== undefined).join("\n"))) return;
     busy(true, test ? "Sending the test..." : "Sending...");
-    if (!test) stopSaving();
+    if (!test) {
+      stopSaving();
+
+      if (saving) await saving.catch(() => {});
+    }
     const payload = { ...d, files: d.files.map((f) => f.path) };
     try {
       let r;
       try { r = await api.send(d.account, payload, { test }); }
       catch (e) {
         if (!String(e.message).startsWith("COPY_FAILED:")) throw e;
-        if (!confirm(`${e.message.slice(12)}\n\nSend it without the browser copy?`)) { busy(false, ""); return; }
+        if (!confirm(`${e.message.slice(12)}\n\nSend it without the browser copy?`)) {
+          busy(false, h("div", { class: "bad" }, e.message.slice(12)));
+          if (!test && draft === d) saveSoon();
+          return;
+        }
         r = await api.send(d.account, payload, { test, skipCopy: true });
       }
       if (test) { busy(false, h("div", { class: "good" }, `Test sent to ${acc.email}.`)); return; }
+      sendState.set(d, "sent");
       stopSaving();
+      if (d.replaces) {
+        const old = d.replaces;
+        d.replaces = null;
+        api.move(d.account, old.path, [old.uid], "trash").catch(() => {});
+      }
       if (draft === d) {
         draft = null;
         keepLocal(null);
       }
-      composeRoot.replaceChildren(h("div", { class: "page sent-page" },
+      const targetRoot = activeComposeRoot?.isConnected ? activeComposeRoot : composeRoot;
+      targetRoot.replaceChildren(h("div", { class: "page sent-page" },
         h("h1", {}, "Sent"),
         h("p", { class: "lead" }, `Sent to ${r.to.join(", ")}.${r.savedIn ? ` A copy is in ${r.savedIn}.` : ""}`),
         r.browserUrl ? h("p", {}, "Browser copy: ", h("a", { href: r.browserUrl, target: "_blank" }, r.browserUrl)) : null,
         r.warning ? h("p", { class: "bad" }, r.warning) : null,
-        h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => (location.hash = "#inbox") }, "Back to the inbox"), h("button", { onclick: () => (location.hash = "#compose") }, "Write another"))));
+        h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => (location.hash = "#inbox") }, "Back to the inbox"), h("button", { onclick: () => ctx.rerender() }, "Write another"))));
     } catch (e) {
       busy(false, h("div", { class: "bad" }, e.message));
       if (draft === d) saveSoon();
@@ -271,11 +323,16 @@ export function composePage(ctx) {
         h("button", { class: "primary", onclick: () => send(false) }, "Send"),
         h("button", { class: "danger", onclick: () => { if (!hasDraft() || confirm("Throw this draft away?")) { stopSaving(); dropDraft(d); location.hash = "#inbox"; } } }, "Discard"),
         h("button", { type: "button", class: "attach-button", onclick: async () => {
-          const picked = await api.pickFiles();
-          d.files = [...d.files, ...picked];
-          d.missing = (d.missing || []).filter((name) => !picked.some((f) => f.name === name));
-          drawFiles();
-          keepLocal(d);
+          try {
+            const picked = await api.pickFiles();
+            if (!picked.length) return;
+            d.files = [...d.files, ...picked.filter((p) => !d.files.some((f) => f.path === p.path))];
+            d.missing = (d.missing || []).filter((name) => !picked.some((f) => f.name === name));
+            drawFiles();
+            keepLocal(d);
+          } catch (e) {
+            status.replaceChildren(h("div", { class: "bad" }, e.message));
+          }
         } }, "Attach files")),
       fileList,
       savedNote,
@@ -288,9 +345,11 @@ export function composePage(ctx) {
       previewNote,
       frameBox));
 
+  activeComposeRoot = composeRoot;
   setFormat(d.format);
   drawFiles();
 
-  if (d.draftId || d.replaces) stopSaving();
+  if ((d.draftId || d.replaces) && !dirtyStart) stopSaving();
+  if (sendState.get(d) === "sending") busy(true, "Sending...");
   return composeRoot;
 }

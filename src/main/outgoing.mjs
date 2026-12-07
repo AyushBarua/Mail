@@ -34,7 +34,7 @@ function kitFor(acc) {
 
 export function written(draft, d) {
   const forwarded = d.body.indexOf("## Forwarded message");
-  const carried = (Boolean(draft?.inReplyTo) && /^re\s*:/i.test(d.subject)) || (forwarded >= 0 && /^fwd?\s*:/i.test(d.subject));
+  const carried = /^re\s*:/i.test(d.subject) || (forwarded >= 0 && /^fwd?\s*:/i.test(d.subject));
   return [carried ? "" : d.subject, d.title, forwarded >= 0 ? d.body.slice(0, forwarded) : d.body];
 }
 
@@ -48,7 +48,7 @@ function draftText(d) {
   };
 }
 
-export function createOutgoing({ box, demo, demoAccount }) {
+export function createOutgoing({ box, demo, demoAccount, draftStore = null }) {
   const account = (id) => (demo ? { ...demoAccount(), password: "" } : accounts.connectionFor(id));
   const publicAccount = (id) => (demo ? demoAccount() : accounts.list().find((a) => a.id === id));
 
@@ -62,7 +62,7 @@ export function createOutgoing({ box, demo, demoAccount }) {
     const copyId = ready ? (isCopyId(draft?.copyId) ? draft.copyId : newCopyId()) : "";
     const browserUrl = ready ? copyUrl(kit, copyId) : "";
     const image = kit.id ? kits.imageResolver(kit, "preview") : () => null;
-    return { ...renderMail({ kit, ...d, image, browserUrl }), kitName: kit.name, browserCopy: ready, copyId, browserUrl, leftovers: leftovers(d.subject, d.title, d.body) };
+    return { ...renderMail({ kit, ...d, image, browserUrl }), kitName: kit.name, browserCopy: ready, copyId, browserUrl, leftovers: leftovers(...written(draft, d)) };
   }
 
   function problems(draft) {
@@ -81,7 +81,10 @@ export function createOutgoing({ box, demo, demoAccount }) {
     let total = 0;
     return files.map((file) => {
       if (!picked.has(file)) throw new Error("An attached file was not chosen in this window. Attach it again.");
-      total += fs.statSync(file).size;
+      let stat;
+      try { stat = fs.statSync(file); }
+      catch { throw new Error(`The attached file "${path.basename(file)}" could not be read. Remove it or attach it again.`); }
+      total += stat.size;
       if (total > MAX_ATTACH_BYTES) throw new Error("The attached files are larger than 20 MB together. Share big files as a link instead.");
       return { filename: path.basename(file), path: file };
     });
@@ -143,16 +146,33 @@ export function createOutgoing({ box, demo, demoAccount }) {
     }
 
     if (!test) {
-      logSent({ when: date.toISOString(), account: acc.email, to: rcpt.to.map((r) => r.address), cc: rcpt.cc.map((r) => r.address), bcc: rcpt.bcc.map((r) => r.address), subject: d.subject, browserUrl,
+      const localId = typeof draft?.localId === "string" ? draft.localId.slice(0, 64) : "";
+      const draftId = isDraftId(draft?.draftId) ? draft.draftId : "";
+      const copyId = isCopyId(draft?.copyId) ? draft.copyId : "";
+      logSent({
+        when: date.toISOString(), account: acc.email, to: rcpt.to.map((r) => r.address), cc: rcpt.cc.map((r) => r.address), bcc: rcpt.bcc.map((r) => r.address), subject: d.subject, browserUrl,
 
-        draftId: isDraftId(draft?.draftId) ? draft.draftId : "", copyId: isCopyId(draft?.copyId) ? draft.copyId : "" });
+        draftId, copyId, localId,
+      });
+      draftStore?.()?.clearIf?.({ localId, draftId, copyId });
     }
     let savedIn = "", warning = "";
     if (!test) {
-      try { savedIn = await box.appendSent(accountId, raw); }
+      let sentRaw = raw;
+      if (rcpt.bcc.length) {
+        const sentMail = new MailComposer({ ...message, bcc: rcpt.bcc }).compile();
+        sentMail.keepBcc = true;
+        sentRaw = await sentMail.build();
+      }
+      try { savedIn = await box.appendSent(accountId, sentRaw); }
       catch (e) { warning = `The mail was sent, but a copy could not be put in Sent (${e.message}).`; }
-
-      if (isDraftId(draft?.draftId)) await removeDraft(accountId, draft.draftId).catch(() => {});
+      if (isDraftId(draft?.draftId)) {
+        try { await removeDraft(accountId, draft.draftId); }
+        catch (e) {
+          const note = `The draft could not be removed from Drafts (${e.message}).`;
+          warning = warning ? `${warning} ${note}` : `The mail was sent, but ${note.toLowerCase()}`;
+        }
+      }
     }
     return { to: all, browserUrl, savedIn, warning, messageId: message.messageId };
   }

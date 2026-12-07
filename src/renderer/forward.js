@@ -6,6 +6,7 @@ const EMAIL_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 const MAX_SHOWN = 60;
 
 export function openForward({ account, message, people }) {
+  const opener = document.activeElement;
   const chosen = new Map();
   let msg = null;
 
@@ -17,7 +18,7 @@ export function openForward({ account, message, people }) {
   const what = h("p", { class: "fwd-what" }, "Opening the mail...");
   const send = h("button", { type: "button", class: "primary", disabled: true, onclick: () => go() }, "Forward");
   const cancel = h("button", { type: "button", onclick: () => close() }, "Cancel");
-  const full = h("button", { type: "button", class: "quiet", onclick: () => toWritingPage() }, "Open in the writing page");
+  const full = h("button", { type: "button", class: "quiet", disabled: true, onclick: () => toWritingPage() }, "Open in the writing page");
 
   const dialog = h("dialog", { class: "fwd-dialog", "aria-label": "Forward" },
     h("h2", {}, "Forward to"), what, search, picked, list, note, status,
@@ -29,6 +30,7 @@ export function openForward({ account, message, people }) {
   function drawPicked() {
     picked.replaceChildren(...[...chosen].map(([address, name]) =>
       h("button", { type: "button", class: "fwd-chip", title: `Remove ${address}`, onclick: () => toggle(address, name) }, `${name || address}  Remove`)));
+    full.disabled = !msg;
     send.disabled = !chosen.size || !msg;
     send.textContent = chosen.size > 1 ? `Forward to ${chosen.size} people` : "Forward";
   }
@@ -46,7 +48,7 @@ export function openForward({ account, message, people }) {
     }, h("span", { class: "who" }, p.name || p.address), p.name ? h("span", { class: "addr" }, p.address) : null));
 
     if (EMAIL_RE.test(q) && !everyone.some((p) => p.address === q)) {
-      rows.unshift(h("button", { type: "button", class: `fwd-person${chosen.has(q) ? " on" : ""}`, role: "option", onclick: () => { toggle(q, ""); search.value = ""; drawList(); } },
+      rows.unshift(h("button", { type: "button", class: `fwd-person${chosen.has(q) ? " on" : ""}`, role: "option", "aria-selected": String(chosen.has(q)), onclick: () => { toggle(q, ""); search.value = ""; drawList(); } },
         h("span", { class: "who" }, `Add ${q}`)));
     }
     list.replaceChildren(...(rows.length ? rows : [h("p", { class: "hint" }, "Nobody matches. Type a full address to add it.")]));
@@ -58,8 +60,8 @@ export function openForward({ account, message, people }) {
     list.querySelector(".fwd-person")?.click();
   });
 
-  function close() { dialog.close(); dialog.remove(); }
-  dialog.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+  function close() { dialog.close(); dialog.remove(); if (opener?.isConnected) opener.focus(); }
+  dialog.addEventListener("cancel", (e) => { e.preventDefault(); if (!going) close(); });
 
   const draftFor = (address) => {
     const d = forwardDraft(account, msg);
@@ -84,7 +86,14 @@ export function openForward({ account, message, people }) {
 
   async function goOnce() {
     const to = [...chosen.keys()];
-    const issues = await api.problems(draftFor(to[0]));
+    let issues = [];
+    try {
+      const checks = await Promise.all(to.map((address) => api.problems(draftFor(address))));
+      issues = [...new Set(checks.flat())];
+    } catch (e) {
+      status.replaceChildren(h("div", { class: "bad" }, e.message));
+      return;
+    }
     if (issues.length) {
       status.replaceChildren(...issues.map((x) => h("div", { class: "bad" }, x)), h("div", {}, "Open it in the writing page to fix this."));
       return;

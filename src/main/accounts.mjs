@@ -43,7 +43,12 @@ function encrypt(password) {
 export function passwordFor(id) {
   const acc = readAll().find((a) => a.id === id);
   if (!acc?.passwordEnc) throw new Error("No password is saved for this account.");
-  return safeStorage.decryptString(Buffer.from(acc.passwordEnc, "base64"));
+  if (!safeStorage.isEncryptionAvailable()) throw new Error("This computer's protected storage is not available.");
+  try {
+    return safeStorage.decryptString(Buffer.from(acc.passwordEnc, "base64"));
+  } catch {
+    throw new Error("The saved sign-in for this account could not be unlocked. Re-enter it under Settings.");
+  }
 }
 
 export function keepGoogleClient() {
@@ -83,8 +88,8 @@ export function save(draft) {
   if (all.some((a, k) => k !== i && a.email === clean.email)) throw new Error("That address is already added.");
   const prev = i >= 0 ? all[i] : null;
 
-  const auth = draft?.auth === "google" ? "google" : prev?.auth || "password";
-  const replace = password && (draft?.auth === "google" || auth !== "google");
+  const auth = draft?.auth === "google" ? "google" : (password ? "password" : prev?.auth || "password");
+  const replace = Boolean(password);
 
   if (prev && !replace && !canReusePassword(prev, clean)) {
     throw new Error("The server changed, so type the password again.");
@@ -98,6 +103,7 @@ export function save(draft) {
   };
   const out = i >= 0 ? all.map((a, k) => (k === i ? next : a)) : [...all, next];
   writeAll(out);
+  if (prev && prev.auth === "google" && auth !== "google") googleTokens.forget(prev.id);
   return publicView(next);
 }
 

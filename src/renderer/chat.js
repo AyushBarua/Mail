@@ -4,7 +4,7 @@ import { replyDraft } from "./compose.js";
 import { icon } from "./icons.js";
 import { attachMentions } from "./mention.js";
 
-const DOUBLE_CLICK_MS = 280;
+const DOUBLE_CLICK_MS = 400;
 
 const api = window.mail;
 
@@ -31,17 +31,17 @@ export function chatRow(m, ctx) {
       ctx.onForward ? h("button", { type: "button", class: "forward-button", title: "Forward", "aria-label": "Forward this mail", onclick: () => ctx.onForward(m) }, icon("forward")) : null));
 
   let single = null;
-  const aside = "a, button, input, textarea, iframe, .bubble-quoted";
+  const aside = "a, button, input, textarea, iframe, .bubble-quoted, .mail-warning, .pictures, .mail-kind, .reply-ref-wrap, .files, .smart-row";
   if (!mine && ctx.onReply) {
     content.classList.add("can-reply");
-    content.replyNow = () => { clearTimeout(single); single = setTimeout(() => ctx.onReply(m, true), DOUBLE_CLICK_MS); };
+    content.replyNow = () => { clearTimeout(single); single = setTimeout(() => { if (ctx.isActive()) ctx.onReply(m, true); }, DOUBLE_CLICK_MS); };
     content.addEventListener("click", (e) => {
       if (e.detail > 1 || e.target.closest(aside) || String(window.getSelection?.() || "").trim()) return;
       content.replyNow();
     });
   }
   if (ctx.onForward) {
-    content.forwardNow = () => { clearTimeout(single); window.getSelection?.()?.removeAllRanges(); ctx.onForward(m); };
+    content.forwardNow = () => { clearTimeout(single); window.getSelection?.()?.removeAllRanges(); if (ctx.isActive()) ctx.onForward(m); };
     content.addEventListener("dblclick", (e) => { if (!e.target.closest(aside)) content.forwardNow(); });
   }
   row.chatDate = m.date;
@@ -65,9 +65,10 @@ async function fill(m, mine, content, ctx) {
     if (spoofed) content.closest(".chat-row").classList.replace("mine", "theirs");
 
     const onlyFiles = msg.blank && msg.attachments.length && !isFlagged(msg);
-    const parts = onlyFiles ? [] : mine && !spoofed ? bubbleParts(msg, mine, !ctx.lookup) : [designedCard(msg)];
+    const ref = kindOf(m, msg, ctx);
+    const parts = onlyFiles ? [] : mine && !spoofed ? bubbleParts(msg, mine, !ref) : [designedCard(msg)];
     content.closest(".chat-row").firstLine = String(msg.fresh || msg.text || "").replace(/\s+/g, " ").trim().slice(0, 120);
-    content.replaceChildren(kindOf(m, msg, ctx), ...parts, files(msg) || "", smartRow(msg) || "");
+    content.replaceChildren(ref, ...parts, files(msg) || "", smartRow(msg) || "");
     if (msg.quotedFrom) ctx.onQuoted(msg.quotedFrom, m);
   } catch (e) {
     if (!ctx.isActive()) return;
@@ -435,6 +436,7 @@ export function replyBox(ctx) {
   let timer = null, seq = 0;
   const schedulePreview = () => { clearTimeout(timer); timer = setTimeout(refreshPreview, PREVIEW_DELAY_MS); };
   async function refreshPreview() {
+    if (!ready()) return;
     const mine = ++seq;
     try {
       const r = await api.preview(ctx.account.id, draft());
@@ -457,37 +459,37 @@ export function replyBox(ctx) {
     if (open) { refreshPreview(); ctx.onPreview(); }
   }
 
-  let sendingNow = false;
+  let preparingSend = false;
   async function send() {
-    if (sendingNow) return;
-    sendingNow = true;
-    try { await sendOnce(); } finally { sendingNow = false; }
-  }
-
-  async function sendOnce() {
-    const d = draft();
-    const issues = await api.problems(d);
-    if (issues.length) { status.replaceChildren(...issues.map((x) => h("div", { class: "bad" }, x))); return; }
-    const sending = files;
-    const addedThen = added;
-    const was = { replying, msg, answering, all, subject: subjectInput.value, quoteHidden: quote.hidden, quoted: [...quote.childNodes] };
-    const lines = [`Send this ${replying ? "reply" : "new mail"} from ${ctx.account.email}?`, "", `To: ${d.to}`, d.cc && `Cc: ${d.cc}`, d.bcc && `Bcc: ${d.bcc}`, `Subject: ${d.subject}`, sending.length && `Files: ${sending.map((f) => f.name).join(", ")}`];
-    if (!confirm(lines.filter(Boolean).join("\n"))) return;
-    status.replaceChildren();
-    const row = pendingRow(d.body, sending);
-    ctx.onSent(row);
-    copyId = "";
-    area.value = "";
-    keepReply(replyKey, "");
-    subjectInput.value = "";
-    files = [];
-    drawFiles();
-    added = [];
-    drawPeople();
-    if (replying) backToNewMail();
-    grow();
-    togglePreview(false);
-    sendingNow = false;
+    if (preparingSend) return;
+    preparingSend = true;
+    let d, sending, addedThen, was, row;
+    try {
+      d = draft();
+      const issues = await api.problems(d);
+      if (issues.length) { status.replaceChildren(...issues.map((x) => h("div", { class: "bad" }, x))); return; }
+      sending = files;
+      addedThen = added;
+      was = { replying, msg, answering, all, subject: subjectInput.value, quoteHidden: quote.hidden, quoted: [...quote.childNodes] };
+      const lines = [`Send this ${replying ? "reply" : "new mail"} from ${ctx.account.email}?`, "", `To: ${d.to}`, d.cc && `Cc: ${d.cc}`, d.bcc && `Bcc: ${d.bcc}`, `Subject: ${d.subject}`, sending.length && `Files: ${sending.map((f) => f.name).join(", ")}`];
+      if (!confirm(lines.filter(Boolean).join("\n"))) return;
+      status.replaceChildren();
+      row = pendingRow(d.body, sending);
+      ctx.onSent(row);
+      copyId = "";
+      area.value = "";
+      keepReply(replyKey, "");
+      subjectInput.value = "";
+      files = [];
+      drawFiles();
+      added = [];
+      drawPeople();
+      if (replying) backToNewMail();
+      grow();
+      togglePreview(false);
+    } finally {
+      preparingSend = false;
+    }
     try {
       let r;
       const paths = sending.map((f) => f.path);
@@ -503,7 +505,11 @@ export function replyBox(ctx) {
       const newer = keptReplies()[replyKey]?.text || "";
       keepReply(replyKey, newer && newer !== d.body ? `${d.body}\n\n${newer}` : d.body);
       if (!ctx.isActive()) alert(`Your mail to ${d.to} was not sent: ${e.message}`);
-      row.setState("Not sent", e.message, () => { restore(was); area.value = d.body; files = sending; drawFiles(); added = addedThen; drawPeople(); grow(); row.remove(); area.focus(); });
+      row.setState("Not sent", e.message, () => {
+        restore(was); area.value = d.body; files = sending; drawFiles(); added = addedThen; drawPeople(); grow();
+        if (ctx.onRemoveRow) ctx.onRemoveRow(row); else row.remove();
+        area.focus();
+      });
     }
   }
 
@@ -552,32 +558,38 @@ export function replyBox(ctx) {
       h("button", { type: "button", class: "person-kind", title: p.hidden ? "Bcc: the others do not see them. Click for Cc" : "Cc: everyone sees them. Click for Bcc",
         onclick: () => { added = added.map((x, k) => (k === i ? { ...x, hidden: !x.hidden } : x)); drawPeople(); if (!previewBox.hidden) schedulePreview(); } },
         h("span", { class: "kind" }, p.hidden ? "Bcc" : "Cc"), h("span", { class: "name" }, p.name || p.address)),
-      h("button", { type: "button", class: "link-button", "aria-label": `Remove ${p.name || p.address}`, onclick: () => { added = added.filter((_, k) => k !== i); drawPeople(); area.focus(); } }, "Remove"))));
+      h("button", { type: "button", class: "link-button", "aria-label": `Remove ${p.name || p.address}`, onclick: () => { added = added.filter((_, k) => k !== i); drawPeople(); if (!previewBox.hidden) schedulePreview(); area.focus(); } }, "Remove"))));
     showTo();
   }
   const more = h("button", { type: "button", class: "tool-round", title: "Attach files", "aria-label": "Attach files", onclick: async () => {
-    const picked = await api.pickFiles().catch(() => []);
-    if (!picked.length) return;
-    files = [...files, ...picked.filter((p) => !files.some((f) => f.path === p.path))];
-    drawFiles();
-    grow();
-    area.focus();
+    try {
+      const picked = await api.pickFiles();
+      if (!picked.length) return;
+      files = [...files, ...picked.filter((p) => !files.some((f) => f.path === p.path))];
+      drawFiles();
+      grow();
+      area.focus();
+    } catch (e) {
+      status.replaceChildren(h("div", { class: "bad" }, e.message));
+    }
   } }, icon("clip"));
 
   const quote = h("div", { class: "reply-quote" });
   quote.hidden = true;
   let pickSeq = 0;
   let answering = null;
+  const cancelReplyBtn = () => h("button", { type: "button", class: "link-button", onclick: () => { backToNewMail(); area.focus(); } }, "Cancel");
   function useTarget(target) {
     answering = target;
     const mine = ++pickSeq;
     replying = true;
     msg = null;
     copyId = "";
+    status.replaceChildren();
     showTo();
     grow();
     quote.hidden = false;
-    quote.replaceChildren(h("span", { class: "quote-who" }, "Replying to ..."));
+    quote.replaceChildren(h("span", { class: "quote-who" }, "Replying to ..."), cancelReplyBtn());
     api.open(ctx.account.id, target.path, target.uid, true).then((m) => {
       if (!ctx.isActive() || mine !== pickSeq) return;
       msg = m;
@@ -586,11 +598,16 @@ export function replyBox(ctx) {
       const line = String(m.fresh || m.text || m.subject || "").replace(/\s+/g, " ").trim().slice(0, 160);
       quote.replaceChildren(
         h("div", { class: "quote-text" }, h("span", { class: "quote-who" }, `Replying to ${who}${when ? `, ${when}` : ""}`), h("span", { class: "quote-line" }, line)),
-        h("button", { type: "button", class: "link-button", onclick: () => { backToNewMail(); area.focus(); } }, "Cancel"));
+        cancelReplyBtn());
       showTo();
       grow();
       if (!previewBox.hidden) refreshPreview();
-    }, (e) => { if (mine === pickSeq) toLine.textContent = e.message; });
+    }, (e) => {
+      if (!ctx.isActive() || mine !== pickSeq) return;
+      quote.replaceChildren(h("span", { class: "quote-who bad" }, `Could not open mail to reply: ${e.message}`), cancelReplyBtn());
+      status.replaceChildren(h("div", { class: "bad" }, e.message));
+      grow();
+    });
   }
   function backToNewMail() {
     ++pickSeq;
@@ -600,11 +617,13 @@ export function replyBox(ctx) {
     for (const [i, b] of [...allSwitch.querySelectorAll("button")].entries()) b.classList.toggle("on", i === 0);
     copyId = "";
     quote.hidden = true;
+    status.replaceChildren();
     showTo();
     grow();
     if (!previewBox.hidden) refreshPreview();
   }
   backToNewMail();
+  requestAnimationFrame(grow);
 
   const box = h("div", { class: "reply-box" },
     quote,
@@ -618,6 +637,7 @@ export function replyBox(ctx) {
     status);
   box.preview = previewBox;
 
+  let suggestSeq = 0;
   function showSuggestions(target, list) {
     suggestFor = target;
     suggestions = target && target.kind !== "update" && target.kind !== "alert" ? (list || []) : [];
@@ -625,7 +645,8 @@ export function replyBox(ctx) {
       onclick: () => {
         if (!replying || answering !== suggestFor) box.replyTo(suggestFor, false);
         area.value = sug.text;
-        const at = sug.text.indexOf(sug.label) + sug.label.length;
+        const foundAt = sug.text.indexOf(sug.label);
+        const at = foundAt >= 0 ? foundAt + sug.label.length : sug.text.length;
         area.focus();
         area.setSelectionRange(at, at);
         keepReply(replyKey, area.value);
@@ -634,23 +655,24 @@ export function replyBox(ctx) {
     grow();
   }
   box.suggestFor = (target) => {
+    const mine = ++suggestSeq;
     if (!target) { showSuggestions(null, []); return; }
     api.open(ctx.account.id, target.path, target.uid, true)
-      .then((m) => { if (ctx.isActive()) showSuggestions(target, m.smart?.replies); }, () => showSuggestions(null, []));
+      .then((m) => { if (ctx.isActive() && mine === suggestSeq) showSuggestions(target, m.smart?.replies); }, () => { if (ctx.isActive() && mine === suggestSeq) showSuggestions(null, []); });
   };
   if (ctx.target && !ctx.target.from?.some((p) => p.address === ctx.account.email)) box.suggestFor(ctx.target);
   attachMentions(area, box, {
     getPeople: () => people,
     own: ctx.account.email,
     already: () => [person?.address, ...added.map((p) => p.address), ...(replying && all && msg ? [...(msg.to || []), ...(msg.cc || []), ...(msg.from || [])].map((p) => p.address) : [])].filter(Boolean),
-    onPick: (p, hidden) => { added = [...added, { address: p.address, name: p.name || "", hidden }]; drawPeople(); },
+    onPick: (p, hidden) => { added = [...added, { address: p.address, name: p.name || "", hidden }]; drawPeople(); if (!previewBox.hidden) schedulePreview(); },
     onChange: () => { keepReply(replyKey, area.value); grow(); },
   });
   drawPeople();
 
   box.replyTo = (m, toAll = false) => {
     useTarget(m);
-    if (suggestFor?.uid !== m.uid && !m.from?.some((p) => p.address === ctx.account.email)) box.suggestFor(m);
+    if ((suggestFor?.uid !== m.uid || suggestFor?.path !== m.path) && !m.from?.some((p) => p.address === ctx.account.email)) box.suggestFor(m);
     all = toAll;
     for (const [i, b] of [...allSwitch.querySelectorAll("button")].entries()) b.classList.toggle("on", i === (toAll ? 1 : 0));
     showTo();

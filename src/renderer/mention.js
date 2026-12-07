@@ -18,7 +18,9 @@ export function withoutMention(text, start, caret) {
 export function mentionChoices(people, query, already, own) {
   const found = suggest(people, query, already, own);
   const q = query.trim().toLowerCase();
-  if (ADDRESS_RE.test(q) && !found.some((p) => p.address === q) && !already.includes(q) && q !== own) return [...found, { address: q, name: "" }];
+  const seen = new Set((already || []).map((a) => String(a || "").toLowerCase()));
+  const me = String(own || "").toLowerCase();
+  if (ADDRESS_RE.test(q) && !found.some((p) => p.address === q) && !seen.has(q) && q !== me) return [...found, { address: q, name: "" }];
   return found;
 }
 
@@ -62,8 +64,9 @@ export function attachMentions(area, host, opts) {
   function mark() { [...list.children].forEach((b, i) => b.classList.toggle("on", i === at)); }
   function pick(i, hidden) {
     const p = shown[i];
-    if (!p || !word) return;
-    const out = withoutMention(area.value, word.start, area.selectionStart);
+    const current = mentionAt(area.value, area.selectionStart);
+    if (!p || !current || area.selectionStart < current.start) { close(); return; }
+    const out = withoutMention(area.value, current.start, area.selectionStart);
     area.value = out.text;
     area.setSelectionRange(out.caret, out.caret);
     close();
@@ -74,6 +77,9 @@ export function attachMentions(area, host, opts) {
 
   area.addEventListener("input", draw);
   area.addEventListener("click", draw);
+  area.addEventListener("keyup", (e) => {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) draw();
+  });
   area.addEventListener("keydown", (e) => {
     if (list.hidden) return;
     if (e.key === "ArrowDown") { e.preventDefault(); at = (at + 1) % shown.length; mark(); }

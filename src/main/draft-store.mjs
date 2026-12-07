@@ -5,9 +5,9 @@ const MAX_DRAFT_BYTES = 2 * 1024 * 1024;
 
 export function wasSent(draft, sentLog) {
   if (!draft || !Array.isArray(sentLog)) return false;
-  const ids = [draft.draftId, draft.copyId].filter((x) => typeof x === "string" && x);
+  const ids = [draft.draftId, draft.copyId, draft.localId].filter((x) => typeof x === "string" && x);
   if (!ids.length) return false;
-  return sentLog.some((e) => ids.includes(e?.draftId) || ids.includes(e?.copyId) || (draft.copyId && String(e?.browserUrl || "").includes(`/${draft.copyId}/`)));
+  return sentLog.some((e) => ids.includes(e?.draftId) || ids.includes(e?.copyId) || ids.includes(e?.localId) || (draft.copyId && String(e?.browserUrl || "").includes(`/${draft.copyId}/`)));
 }
 
 export function createDraftStore(dir) {
@@ -23,6 +23,16 @@ export function createDraftStore(dir) {
     return true;
   }
 
+  function clearIf({ localId = "", draftId = "", copyId = "" } = {}) {
+    try {
+      const cur = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!cur || typeof cur !== "object") return;
+      if ((localId && cur.localId === localId) || (draftId && cur.draftId === draftId) || (copyId && cur.copyId === copyId)) {
+        fs.rmSync(file, { force: true });
+      }
+    } catch {   }
+  }
+
   function read(legacy) {
     let draft = null;
     try { draft = JSON.parse(fs.readFileSync(file, "utf8")); } catch { draft = legacy && typeof legacy === "object" ? legacy : null; }
@@ -32,5 +42,5 @@ export function createDraftStore(dir) {
     return draft;
   }
 
-  return { keep, read };
+  return { keep, read, clearIf };
 }

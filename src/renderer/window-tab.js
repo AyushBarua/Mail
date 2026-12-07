@@ -96,7 +96,12 @@ export function mountWindowTab(actions) {
     root.append(b);
     return { kind, b, s };
   });
-  const drawMax = () => buttons[1].s.replaceChildren(glyph("max", maximised));
+  const drawMax = () => {
+    buttons[1].s.replaceChildren(glyph("max", maximised));
+    const label = maximised ? "Restore" : "Maximise";
+    buttons[1].b.title = label;
+    buttons[1].b.setAttribute("aria-label", label);
+  };
 
   let reveal = 0, open = false, anim = null;
   function bodyRect() {
@@ -158,8 +163,11 @@ export function mountWindowTab(actions) {
     else if (d > RELEASE_PX) setOpen(false);
   });
 
-  document.documentElement.addEventListener("mouseleave", (e) => {
-    if (distance(e.clientX, e.clientY) > RELEASE_PX) setOpen(false);
+  document.documentElement.addEventListener("mouseleave", () => {
+    if (!root.contains(document.activeElement)) setOpen(false);
+  });
+  window.addEventListener("blur", () => {
+    if (!root.contains(document.activeElement)) setOpen(false);
   });
 
   const keys = document.createElement("button");

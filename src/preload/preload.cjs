@@ -17,13 +17,23 @@ contextBridge.exposeInMainWorld("mail", {
 
   onWindowState: (cb) => { ipcRenderer.on("window:state", (_e, maximised) => cb(Boolean(maximised))); },
 
-  onUpdateReady: (cb) => { ipcRenderer.on("update:ready", (_e, s) => cb({ version: String(s?.version || "") })); },
+  onUpdateReady: (cb) => {
+    ipcRenderer.on("update:ready", (_e, s) => cb({
+      version: String(s?.version || ""),
+      download: Boolean(s?.download),
+      downloading: Boolean(s?.downloading),
+      error: String(s?.error || ""),
+    }));
+  },
+  downloadUpdate: () => call("update:download"),
+  privateCall: (name, value) => call(`private:${String(name)}`, value),
   updateState: () => call("update:state"),
   installUpdate: () => call("update:install"),
   presets: () => call("accounts:presets"),
   discoverAccount: (email) => call("accounts:discover", email),
   signIn: (draft) => call("accounts:signIn", draft),
   googleSignIn: (draft) => call("accounts:googleSignIn", draft),
+  cancelGoogleSignIn: () => call("accounts:cancelGoogleSignIn"),
   listAccounts: () => call("accounts:list"),
   saveAccount: (draft) => call("accounts:save", draft),
   removeAccount: (id) => call("accounts:remove", id),
@@ -63,7 +73,7 @@ contextBridge.exposeInMainWorld("mail", {
   removeKit: (id) => call("kits:remove", id),
   importKit: () => call("kits:import"),
   exportKit: (id) => call("kits:export", id),
-  testKitUpload: (id) => call("kits:testUpload", id),
+  testKitUpload: (id, kit) => call("kits:testUpload", id, kit),
 
   templates: () => call("templates:list"),
   saveTemplate: (t) => call("templates:save", t),

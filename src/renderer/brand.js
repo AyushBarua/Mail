@@ -18,6 +18,9 @@ export function kitPage(ctx, id) {
   if (id !== "new" && !saved) return h("div", { class: "page" }, h("h1", {}, "Brand kit not found"), h("p", {}, h("a", { href: "#settings" }, "Back to Settings")));
 
   const k = structuredClone(saved || { name: "", senderName: "", colors: {}, fonts: {}, wordmark: {}, images: {}, assetBaseUrl: "", links: [], smallPrint: [], browserCopy: {} });
+  k.links = Array.isArray(k.links) ? k.links : [];
+  k.smallPrint = Array.isArray(k.smallPrint) ? k.smallPrint : [];
+  k.images = k.images && typeof k.images === "object" ? k.images : {};
   k.colors = { page: "#eef2f7", pageEnd: "#f3f5f9", sky: "#2b4a8b", signature: "#1f376b", text: "#f3f6fb", link: "#d6e4ff", headline: ["#ffffff", "#dfe8f7", "#b8cbea"], caption: "#c9d7ef", ink: "#0d1b33", body: "#26364d", dim: "#5b6b82", signatureText: "#ffffff", signatureLine: "#6f86bd", ...k.colors };
   k.fonts = { sans: "'Segoe UI',Helvetica,Arial,sans-serif", mono: "Consolas,'Courier New',monospace", ...k.fonts };
   k.wordmark = { width: 280, height: 51, ...k.wordmark };
@@ -100,7 +103,7 @@ export function kitPage(ctx, id) {
   }
   async function testUpload() {
     status.replaceChildren("Uploading a small check file...");
-    try { await api.testKitUpload(saved.id); status.replaceChildren(h("div", { class: "good" }, "The upload works.")); }
+    try { await api.testKitUpload(saved.id, { ...k, ...(secret ? { secret } : {}) }); status.replaceChildren(h("div", { class: "good" }, "The upload works.")); }
     catch (e) { status.replaceChildren(h("div", { class: "bad" }, e.message)); }
   }
 
@@ -111,6 +114,7 @@ export function kitPage(ctx, id) {
   return h("div", { class: "compose" },
     h("section", { class: "compose-form" },
       h("div", { class: "list-head" }, h("h1", {}, saved ? "Edit brand kit" : "New brand kit")),
+      saved?.broken ? h("p", { class: "bad" }, `This brand kit could not be read (${saved.broken}). Check the fields below and save to repair it.`) : null,
       h("p", { class: "lead" }, "Every mail sent from an account with this kit is wrapped in it: colours, pictures, signature, links and small print."),
       h("div", { class: "row" },
         field("Kit name", bind(() => k.name, (v) => { k.name = v; })),

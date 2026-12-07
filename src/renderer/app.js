@@ -31,10 +31,14 @@ async function loadSavedFolders() {
   return entries.every(([, f]) => Array.isArray(f));
 }
 
+let folderSeq = 0;
 async function loadFolders() {
-  const entries = await Promise.all(ctx.accounts.map(async (a) => {
+  const mine = ++folderSeq;
+  const accounts = [...ctx.accounts];
+  const entries = await Promise.all(accounts.map(async (a) => {
     try { return [a.id, await api.folders(a.id)]; } catch (e) { return [a.id, { error: e.message }]; }
   }));
+  if (mine !== folderSeq) return;
   ctx.folders = Object.fromEntries(entries);
   drawSide();
 }
@@ -45,7 +49,7 @@ const HIDE_COUNT = ["\\Sent", "\\Drafts", "\\Trash", "\\Junk", "\\Archive"];
 function drawSide() {
   const [page, acc, enc] = location.hash.replace(/^#/, "").split("/");
 
-  const current = page === "mail" ? `${acc}/${enc}` : !page && currentAccount() ? `${currentAccount().id}/INBOX` : "";
+  const current = page === "mail" ? `${acc}/${enc}` : (!page || page === "inbox") && currentAccount() ? `${currentAccount().id}/INBOX` : "";
   document.getElementById("settingsLink").classList.toggle("on", ["settings", "account", "kit", "template"].includes(page));
   document.getElementById("writeLink").hidden = !ctx.accounts.length;
   document.getElementById("writeLink").classList.toggle("on", page === "compose");
@@ -135,6 +139,9 @@ function openAccountMenu() {
 
 switchButton.addEventListener("click", (e) => { e.stopPropagation(); openAccountMenu(); });
 document.addEventListener("click", (e) => { if (accountMenu && !accountMenu.contains(e.target)) closeAccountMenu(); });
+for (const ev of ["hashchange", "resize", "blur", "contextmenu"]) {
+  window.addEventListener(ev, () => { if (accountMenu) closeAccountMenu(); });
+}
 document.addEventListener("keydown", (e) => {
   if (!accountMenu) return;
   e.stopPropagation();
@@ -165,7 +172,7 @@ function route() {
   else if (page === "account") content = accountPage(ctx, a || "new");
   else if (page === "kit") content = kitPage(ctx, a || "new");
   else if (page === "template") content = templatePage(ctx, a || "new");
-  else if (!ctx.accounts.length) content = welcomePage(ctx);
+  else if (!ctx.accounts.length) content = accountPage(ctx, "new");
   else if (page === "compose") content = composePage(ctx);
   else content = mailRoute(page === "mail" ? a : currentAccount().id, page === "mail" ? b : "");
 
@@ -193,10 +200,28 @@ window.mailWindowTab = mountWindowTab({
 
 function showUpdateBar(state) {
   if (!state?.version) { document.querySelector(".update-bar")?.remove(); return; }
-  if (document.querySelector(".update-bar")) return;
-  const bar = h("div", { class: "update-bar", role: "status" },
-    h("span", {}, `Mail ${state.version} is ready. Restart to update.`),
-    h("button", { type: "button", class: "primary", onclick: async (e) => {
+  const shown = document.querySelector(".update-bar");
+  const key = `${state.version}|${Boolean(state.download)}|${Boolean(state.downloading)}|${state.error || ""}`;
+  if (shown && shown.dataset.state === key) return;
+  shown?.remove();
+  const label = state.download
+    ? (state.error ? `Could not download version ${state.version}.` : `Version ${state.version} is available.`)
+    : `Mail ${state.version} is ready. Restart to update.`;
+  const bar = h("div", { class: "update-bar", role: "status", "data-state": key },
+    h("span", { title: state.error || null }, label),
+    state.download ? h("button", { type: "button", class: "primary", disabled: Boolean(state.downloading), onclick: async (e) => {
+      const button = e.currentTarget;
+      button.disabled = true;
+      button.textContent = "Downloading...";
+      try {
+        if (!(await api.downloadUpdate())) {
+          button.disabled = false;
+          button.textContent = state.error ? "Try again" : "Download";
+        }
+      } catch (err) {
+        showUpdateBar({ version: state.version, download: true, error: err?.message || "Download failed." });
+      }
+    } }, state.downloading ? "Downloading..." : state.error ? "Try again" : "Download") : h("button", { type: "button", class: "primary", onclick: async (e) => {
       const button = e.currentTarget;
       button.disabled = true;
 
@@ -207,20 +232,34 @@ function showUpdateBar(state) {
 }
 api.onUpdateReady(showUpdateBar);
 
-(async () => {
-  api.updateState().then(showUpdateBar, () => {});
-  const [info, presets] = await Promise.all([api.info(), api.presets()]);
-  ctx.presets = presets;
-  if (info.demo) document.title = "Mail (demo)";
-  [ctx.accounts, ctx.kits] = await Promise.all([api.listAccounts(), api.kits(), refreshTemplates()]);
-  drawSide();
+async function startApp() {
+  try {
+    api.updateState().then(showUpdateBar, () => {});
+    const [info, presets] = await Promise.all([api.info(), api.presets()]);
+    ctx.presets = presets;
+    if (info.demo) document.title = "Mail (demo)";
+    const [accounts, kits] = await Promise.all([
+      api.listAccounts(),
+      api.kits().catch(() => []),
+      refreshTemplates().catch(() => {}),
+    ]);
+    ctx.accounts = accounts;
+    ctx.kits = kits;
+    drawSide();
 
-  if (await loadSavedFolders()) {
+    if (await loadSavedFolders()) {
+      route();
+      loadFolders();
+      return;
+    }
+    main.replaceChildren(h("p", { class: "hint page-hint" }, "Connecting..."));
+    await loadFolders();
     route();
-    loadFolders();
-    return;
+  } catch (err) {
+    main.replaceChildren(h("div", { class: "page" },
+      h("h1", {}, "Could not start Mail"),
+      h("p", { class: "bad" }, err?.message || String(err)),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "primary", onclick: startApp }, "Try again"))));
   }
-  main.replaceChildren(h("p", { class: "hint page-hint" }, "Connecting..."));
-  await loadFolders();
-  route();
-})();
+}
+startApp();

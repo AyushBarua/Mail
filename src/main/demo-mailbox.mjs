@@ -1,5 +1,29 @@
 import { simpleParser } from "mailparser";
 import { groupThreads } from "./threads.mjs";
+import fs from "node:fs";
+import { classify } from "./mail-kind.mjs";
+import { tabFor } from "./sorter.mjs";
+
+export function fromFile(file) {
+  let list;
+  try { list = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+  if (!Array.isArray(list)) return null;
+  return list.map((x, i) => {
+    const folder = x.folder || "INBOX";
+    const from = x.from || { name: "Someone", address: "someone@example.com" };
+    const headerText = Object.entries(x.headers || {}).map(([k, v]) => `${k}: ${v}`).join("\r\n");
+    const subject = String(x.subject || "");
+    const kind = classify({ fromAddress: from.address, fromName: from.name, headerText, subject }).kind;
+    return {
+      key: `${folder}:${i + 1}`, path: folder, uid: i + 1, messageId: `<file-${i + 1}@example.com>`, inReplyTo: "", references: [],
+      to: [DEMO_ACCOUNT].map((a) => ({ name: a.name, address: a.email })), cc: [], seen: Boolean(x.seen), flagged: false,
+      attachment: Boolean(x.file), subject, from: [from], date: new Date(Date.now() - (Number(x.hoursAgo) || 0) * 3600e3).toISOString(),
+      kind: tabFor({ subject, from: [from] }, kind),
+      text: x.text || "", html: x.html || "",
+      files: x.file ? [{ filename: String(x.file), contentType: "application/octet-stream", content: Buffer.from("made-up file") }] : [],
+    };
+  });
+}
 
 export const DEMO_ACCOUNT = {
   id: "demo", name: "Demo", email: "demo@example.com", user: "demo@example.com", preset: "custom",
@@ -19,9 +43,9 @@ const FOLDERS = [
   { path: "Trash", name: "Trash", special: "\\Trash" },
 ];
 
-export function createDemo() {
-  let store = seed();
-  let nextUid = 100;
+export function createDemo(file = "") {
+  let store = (file && fromFile(file)) || seed();
+  let nextUid = Math.max(100, ...store.map((m) => m.uid + 1));
   const listOf = (path) => store.filter((m) => m.path === path);
   const pick = (path, uids) => store.filter((m) => m.path === path && uids.includes(m.uid));
   const strip = ({ text, html, files, ...rest }) => rest;

@@ -46,18 +46,18 @@ export function mailPage(ctx) {
       listBox, more),
     reader);
 
-  view = { ...ctx, threads: [], more: false, next: 0, query: "", filter: "person", limit: 100, gone: new Set(), selected: null, lastState: null, listBox, moreBox: more, reader, root, filterBar };
-  drawFilter();
-  easeWheel(listBox);
-  easeWheel(reader);
+  const v = { ...ctx, threads: [], more: false, next: 0, query: "", filter: "person", limit: 100, gone: new Set(), leaving: new Set(), readSeq: new Map(), pendingOpen: 0, selected: null, lastState: null, listBox, moreBox: more, reader, root, filterBar };
+  view = v;
+  initFilter(v);
+  v.stopWheel = [easeWheel(listBox), easeWheel(reader)];
 
-  const wantMore = () => { view.olderFailed = false; showMore(view); };
+  const wantMore = () => { if (!isActive(v)) return; v.olderFailed = false; showMore(v); };
   listBox.addEventListener("scroll", wantMore, { passive: true });
   listBox.addEventListener("wheel", (e) => { if (e.deltaY > 0) wantMore(); }, { passive: true });
 
   reader.addEventListener("scroll", () => {
-    if (reader.scrollTop === view.autoTop) return;
-    view.stick = reader.scrollHeight - reader.scrollTop - reader.clientHeight < STICK_PX;
+    if (!isActive(v) || reader.scrollTop === v.autoTop) return;
+    v.stick = reader.scrollHeight - reader.scrollTop - reader.clientHeight < STICK_PX;
   });
 
   search.addEventListener("input", () => searchFor(search.value));
@@ -69,6 +69,9 @@ export function mailPage(ctx) {
 
 export function leaveMail() {
   clearInterval(timer);
+  clearTimeout(localTimer);
+  clearTimeout(serverTimer);
+  view?.stopWheel?.forEach((fn) => fn());
   view?.watchers?.forEach((w) => w.disconnect());
   view = null;
 }
@@ -89,12 +92,14 @@ function searchFor(text, { now = false } = {}) {
   if (query === v.query && !now) return;
   if (!query) { v.query = ""; load(); return; }
   localTimer = setTimeout(async () => {
+    if (!isActive(v)) return;
     v.query = query;
     const seq = (v.seq = (v.seq || 0) + 1);
     v.threads = [];
     v.shownIds = null;
-    if (!(await showSaved(v, seq)) && v.seq === seq) showLoading(v);
-    serverTimer = setTimeout(() => { if (v.seq === seq) load({ keep: true, seq }); }, now ? 0 : SERVER_PAUSE_MS);
+    if (!(await showSaved(v, seq)) && isActive(v) && v.seq === seq) showLoading(v);
+    if (!isActive(v) || v.seq !== seq) return;
+    serverTimer = setTimeout(() => { if (isActive(v) && v.seq === seq) load({ keep: true, seq }); }, now ? 0 : SERVER_PAUSE_MS);
   }, now ? 0 : LOCAL_PAUSE_MS);
 }
 
@@ -147,11 +152,15 @@ async function load({ keep = false, older = false, seq } = {}) {
     v.next = page.next;
     v.offline = Boolean(page.offline);
     v.offlineWhy = page.error || "";
-    v.lastState = await api.state(v.account.id, v.folder.path).catch(() => null);
     drawList();
     v.listBox.setAttribute("aria-busy", "false");
+    if (!v.offline) {
+      const st = await api.state(v.account.id, v.folder.path).catch(() => null);
+      if (!current()) return;
+      v.lastState = st;
+    }
     if (!older && !v.offline && !v.query) { saveAhead(v); warmTop(v); }
-    if (keep && v.selected && !v.threads.some((t) => t.id === v.selected)) showEmptyReader();
+    if (keep && v.selected && !v.threads.some((t) => t.id === v.selected && !v.leaving.has(t.id))) showEmptyReader();
     if (!older) fillTabs(v);
   } catch (e) {
     if (!current()) return;
@@ -170,7 +179,11 @@ async function loadOlder(v) {
   if (!isActive(v) || !v.more || v.offline || v.olderFailed || v.loadingOlder) return false;
   v.loadingOlder = true;
   const before = v.next;
-  try { await load({ older: true }); } finally { v.loadingOlder = false; }
+  try { await load({ older: true }); } finally {
+    v.loadingOlder = false;
+    v.wanted = false;
+    if (isActive(v)) drawMore(v);
+  }
   return isActive(v) && v.next !== before;
 }
 
@@ -188,16 +201,15 @@ async function showMore(v) {
   if (!v || !isActive(v)) return;
   const box = v.listBox;
   if (box.scrollHeight - box.scrollTop - box.clientHeight > NEAR_END_PX) return;
-  if (v.threads.filter((t) => passesFilter(t, v.filter)).length > v.limit) {
+  if (v.threads.filter((t) => visibleIn(v, t)).length > v.limit) {
     v.limit += TAB_FULL / 2;
     drawList();
     return;
   }
   v.wanted = true;
   drawMore(v);
+  if (v.loadingOlder) return;
   await loadOlder(v);
-  v.wanted = false;
-  if (isActive(v)) drawMore(v);
 }
 
 function drawMore(v) {
@@ -225,10 +237,10 @@ async function checkForNew() {
   const v = view;
   if (!v || !isActive(v) || v.query) return;
   const s = await api.state(v.account.id, v.folder.path).catch(() => null);
-  if (!s || !v.lastState) return;
+  if (!isActive(v) || v.query || !s || !v.lastState) return;
   if (s.uidNext !== v.lastState.uidNext || s.messages !== v.lastState.messages || s.unseen !== v.lastState.unseen) {
     await load({ keep: true });
-    v.onChange();
+    if (isActive(v)) v.onChange();
   }
 }
 
@@ -261,13 +273,23 @@ function names(t) {
 
 const FILTERS = [["person", "Primary"], ["update", "Updates"], ["alert", "Alerts"], ["all", "All"]];
 
+function initFilter(v) {
+  v.filterButtons = FILTERS.map(([key, label]) =>
+    h("button", { type: "button", class: v.filter === key ? "on" : null, "aria-pressed": String(v.filter === key), onclick: () => { v.filter = key; drawFilter(); v.limit = TAB_FULL; v.listBox.scrollTop = 0; drawList(); } }, label));
+  v.filterBar.replaceChildren(...v.filterButtons);
+}
 function drawFilter() {
   const v = view;
-  v.filterBar.replaceChildren(...FILTERS.map(([key, label]) =>
-    h("button", { type: "button", class: v.filter === key ? "on" : null, onclick: () => { v.filter = key; drawFilter(); v.limit = TAB_FULL; v.listBox.scrollTop = 0; drawList(); } }, label)));
+  if (!v?.filterButtons) return;
+  FILTERS.forEach(([key], i) => {
+    const on = v.filter === key;
+    v.filterButtons[i].classList.toggle("on", on);
+    v.filterButtons[i].setAttribute("aria-pressed", String(on));
+  });
 }
 
 const passesFilter = (t, filter) => filter === "all" || chatKind(t, own()) === filter;
+const visibleIn = (v, t) => !v.leaving.has(t.id) && (Boolean(v.query) || passesFilter(t, v.filter));
 
 const EMPTY_FILTER = { person: "No primary mail here.", update: "No updates or newsletters here.", alert: "No alerts here." };
 
@@ -316,7 +338,7 @@ const STAGGER_CARDS = 12;
 
 function drawList() {
   const v = view;
-  const shown = v.threads.filter((t) => passesFilter(t, v.filter)).slice(0, v.limit);
+  const shown = v.threads.filter((t) => visibleIn(v, t)).slice(0, v.limit);
   if (!shown.length) {
     v.listBox.replaceChildren(h("p", { class: "hint" }, emptyText(v)));
   } else {
@@ -336,7 +358,14 @@ function drawList() {
 
 function showEmptyReader() {
   view.selected = null;
+  view.replyFocus = null;
+  view.watchers?.forEach((w) => w.disconnect());
+  view.watchers = [];
   view.reader.replaceChildren(emptyReader());
+  for (const b of view.listBox.querySelectorAll(".thread.on")) {
+    b.classList.remove("on");
+    b.removeAttribute("aria-current");
+  }
   placeCardActions(view, null);
 }
 
@@ -356,13 +385,14 @@ function placeCardActions(v, t) {
 
 async function openThread(id) {
   const v = view;
+  if (v.leaving.has(id)) return;
   const t = v.threads.find((x) => x.id === id);
   if (!t) return;
   selectCard(v, t, id);
   const inFolder = [...t.messages].sort(byDate);
   const stillOpen = () => isActive(v) && v.selected === id;
   const chat = { rows: [], log: null, reply: null };
-  const rowCtx = chatContext(v, chat, stillOpen);
+  const rowCtx = chatContext(v, t, chat, stillOpen);
   chat.rows = inFolder.map((m) => chatRow(m, rowCtx));
   chat.log = h("div", { class: "chat", role: "log", "aria-label": "Conversation" });
   layoutLog(chat.log, chat.rows);
@@ -383,9 +413,9 @@ function selectCard(v, t, id) {
   placeCardActions(v, t);
 }
 
-function chatContext(v, chat, stillOpen) {
+function chatContext(v, t, chat, stillOpen) {
   const rowCtx = {
-    own: own(), ownName: v.account.name || "", accountId: v.account.id, folderPath: v.folder.path, isActive: stillOpen,
+    own: own(), ownName: v.account.name || "", accountId: v.account.id, folderPath: v.folder.path, showSubjects: Boolean(t.person), isActive: stillOpen,
 
     onLoaded: () => keepAtEnd(v),
     onQuoted: (q, quoting) => addRecovered(v, q, quoting, chat.rows, chat.log, rowCtx),
@@ -397,6 +427,7 @@ function chatContext(v, chat, stillOpen) {
     lookupQuote: (q) => findQuoted(chat.rows, q),
     goTo: (row) => {
       if (!row?.isConnected) return;
+      v.stick = false;
       row.scrollIntoView({ block: "center", behavior: REDUCED_MOTION.matches ? "auto" : "smooth" });
       row.classList.remove("flash");
       void row.offsetWidth;
@@ -412,13 +443,11 @@ function chatReplyBox(v, t, inFolder, chat, stillOpen) {
   const reply = v.folder.special === "\\Drafts" ? null : replyBox({
     account: v.account, target: answer, person: cardPerson(t), isActive: stillOpen,
     onSent: (row) => { chat.rows.push(row); layoutLog(chat.log, chat.rows); v.stick = true; keepAtEnd(v); },
+    onRemoveRow: (row) => { const idx = chat.rows.indexOf(row); if (idx >= 0) chat.rows.splice(idx, 1); row.remove(); layoutLog(chat.log, chat.rows); },
     onPreview: () => { v.stick = true; keepAtEnd(v); },
   });
 
-  v.replyFocus = reply ? (all) => {
-    reply.replyTo(answer);
-    if (all) reply.querySelectorAll(".reply-head .seg button")[1].click();
-  } : null;
+  v.replyFocus = reply ? (all) => reply.replyTo(answer, Boolean(all)) : null;
   return reply;
 }
 
@@ -438,12 +467,18 @@ function showChat(v, t, { rows, log, reply }) {
 }
 
 async function markOpenedRead(v, id, inFolder) {
-  const unread = inFolder.filter((m) => !m.seen).map((m) => m.uid);
+  const unread = inFolder.filter((m) => !m.seen && m.path === v.folder.path).map((m) => m.uid);
   if (!unread.length) return;
-  await api.setSeen(v.account.id, v.folder.path, unread, true).catch(() => {});
-  if (!isActive(v)) return;
-  v.threads = v.threads.map((x) => (x.id === id ? { ...x, unread: 0, messages: x.messages.map((m) => ({ ...m, seen: true })) } : x));
-  drawList();
+  const seq = (v.readSeq.get(id) || 0) + 1;
+  v.readSeq.set(id, seq);
+  const ok = await api.setSeen(v.account.id, v.folder.path, unread, true).then(() => true, () => false);
+  if (!ok || !isActive(v) || v.readSeq.get(id) !== seq) return;
+  v.threads = v.threads.map((x) => (x.id === id ? { ...x, unread: 0, messages: x.messages.map((m) => (m.path === v.folder.path ? { ...m, seen: true } : m)) } : x));
+  const card = cardFor(v, id);
+  if (card) {
+    card.classList.remove("unread");
+    card.querySelector(".chip.new")?.remove();
+  }
   v.onChange();
 }
 
@@ -565,7 +600,7 @@ function threadActions(t) {
   if (sp !== "\\Archive" && sp !== "\\Trash") list.push(act("Archive", () => moveThread(t, uids, "archive"), "", "E"));
   if (sp !== "\\Trash" && sp !== "\\Junk" && sp !== "\\Sent" && sender) list.push(act("Spam", () => markSpam(true)));
   if (sp !== "\\Trash") list.push(act("Trash", () => moveThread(t, uids, "trash"), "danger", "Delete"));
-  list.push(t.unread ? act("Mark as read", () => markRead(t)) : act("Mark unread", () => markUnread(t)));
+  if (uids.length) list.push(t.unread ? act("Mark as read", () => markRead(t)) : act("Mark unread", () => markUnread(t)));
   return list;
 }
 
@@ -579,7 +614,9 @@ for (const ev of ["mousedown", "blur", "resize", "hashchange"]) {
   window.addEventListener(ev, (e) => { if (!(ev === "mousedown" && openMenu?.contains(e.target))) closeMenu(); });
 }
 window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
-document.addEventListener("scroll", closeMenu, true);
+document.addEventListener("scroll", (e) => {
+  if (openMenu && (e.target === view?.listBox || e.target?.contains?.(openMenu))) closeMenu();
+}, true);
 
 function sortItems(t) {
   const v = view;
@@ -635,9 +672,11 @@ function openOrEdit(id) {
 
 async function editDraft(t) {
   const v = view;
+  const seq = ++v.pendingOpen;
   const m = t.messages[t.messages.length - 1];
   try {
     const msg = await api.open(v.account.id, m.path, m.uid, true);
+    if (!isActive(v) || v.pendingOpen !== seq) return;
     const d = msg.draft || {};
     const same = d.draftId && currentDraftId() === d.draftId;
 
@@ -645,26 +684,30 @@ async function editDraft(t) {
     if (hasDraft() && !confirm("You have a mail you have not sent. Replace it with this draft?")) return;
 
     const plain = !msg.attachments?.length && !msg.designed;
-    setDraft({ ...d, account: v.account.id, replaces: d.draftId || !plain ? null : { path: m.path, uid: m.uid } });
+    const missing = (msg.attachments || []).map((a) => a.filename).filter(Boolean);
+    setDraft({ ...d, account: v.account.id, missing, replaces: d.draftId || !plain ? null : { path: m.path, uid: m.uid } });
     location.hash = "#compose";
-  } catch (e) { alert(e.message); }
+  } catch (e) { if (isActive(v)) alert(e.message); }
 }
 
 async function respond(t, kind) {
   const v = view;
+  const seq = ++v.pendingOpen;
   if (hasDraft() && !confirm("You have a mail you have not sent. Replace it with this one?")) return;
   const fromOthers = [...t.messages].reverse().find((m) => !m.from.some((p) => p.address === own()));
   const m = kind === "forward" ? t.messages[t.messages.length - 1] : fromOthers || t.messages[t.messages.length - 1];
   try {
     const msg = await api.open(v.account.id, m.path, m.uid, true);
+    if (!isActive(v) || v.pendingOpen !== seq) return;
     setDraft(kind === "forward" ? forwardDraft(v.account, msg) : replyDraft(v.account, msg, kind === "all"));
     location.hash = "#compose";
-  } catch (e) { alert(e.message); }
+  } catch (e) { if (isActive(v)) alert(e.message); }
 }
 
-function undoOnFailure(v, e) {
+function undoOnFailure(v, e, keys = []) {
   alert(e.message);
-  v.gone.clear();
+  if (keys.length) for (const k of keys) v.gone.delete(k);
+  else v.gone.clear();
   if (isActive(v)) load({ keep: true });
 }
 
@@ -672,14 +715,18 @@ const LEAVE_MS = 240;
 
 function moveThread(t, uids, target, send = api.move) {
   const v = view;
-  const shown = v.threads.filter((x) => passesFilter(x, v.filter));
+  if (v.leaving.has(t.id)) return;
+  const shown = v.threads.filter((x) => visibleIn(v, x));
   const shownAt = shown.findIndex((x) => x.id === t.id);
+  v.leaving.add(t.id);
+  const movedKeys = t.messages.filter((m) => m.path === v.folder.path).map((m) => m.key);
+  for (const k of movedKeys) v.gone.add(k);
   const finish = () => {
+    v.leaving.delete(t.id);
     if (!isActive(v)) return;
     v.threads = v.threads.filter((x) => x.id !== t.id);
     drawList();
   };
-  for (const m of t.messages) if (m.path === v.folder.path) v.gone.add(m.key);
   const card = cardFor(v, t.id);
   card?.parentElement?.querySelector(".thread-actions")?.remove();
   if (card && !REDUCED_MOTION.matches) {
@@ -690,13 +737,18 @@ function moveThread(t, uids, target, send = api.move) {
   } else finish();
   if (v.selected === t.id) {
 
-    const left = shown.filter((x) => x.id !== t.id);
+    const left = shown.filter((x) => x.id !== t.id && !v.leaving.has(x.id));
     const next = left[Math.min(Math.max(0, shownAt), left.length - 1)];
     if (next) openThread(next.id); else showEmptyReader();
   }
-  if (v.folder.special === "\\Inbox") hideChat(v.account.id, t);
-  if (!uids.length) return;
-  send(v.account.id, v.folder.path, uids, target).then(() => v.onChange(), (e) => undoOnFailure(v, e));
+  if (!uids.length) {
+    if (v.folder.special === "\\Inbox") hideChat(v.account.id, t);
+    return;
+  }
+  send(v.account.id, v.folder.path, uids, target).then(() => {
+    if (v.folder.special === "\\Inbox") hideChat(v.account.id, t);
+    v.onChange();
+  }, (e) => undoOnFailure(v, e, movedKeys));
 }
 
 const HIDDEN_KEY = "mail.hiddenChats";
@@ -726,14 +778,19 @@ window.addEventListener("keydown", (e) => {
   if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
   const target = e.target;
   if (target?.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName)) return;
-  const shown = v.threads.filter((t) => passesFilter(t, v.filter));
+  const shown = v.threads.filter((t) => visibleIn(v, t));
   const at = shown.findIndex((t) => t.id === v.selected);
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+
+    if (target?.closest?.(".read-pane, .side")) return;
     if (!shown.length) return;
     e.preventDefault();
     const step = e.key === "ArrowDown" ? 1 : -1;
-    const next = shown[at < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, at + step))];
-    openThread(next.id);
+    const nextIndex = at < 0 ? 0 : Math.max(0, Math.min(shown.length - 1, at + step));
+    const next = shown[nextIndex];
+    if (!next || next.id === v.selected) return;
+    if (nextIndex >= v.limit) { v.limit = nextIndex + 50; drawList(); }
+    openOrEdit(next.id);
     const card = cardFor(v, next.id);
     card?.focus({ preventScroll: true });
     card?.scrollIntoView({ block: "nearest", behavior: REDUCED_MOTION.matches ? "auto" : "smooth" });
@@ -748,6 +805,7 @@ window.addEventListener("keydown", (e) => {
 function markRead(t) {
   const v = view;
   const uids = t.messages.filter((m) => !m.seen && m.path === v.folder.path).map((m) => m.uid);
+  v.readSeq.set(t.id, (v.readSeq.get(t.id) || 0) + 1);
   v.threads = v.threads.map((x) => (x.id === t.id ? { ...x, unread: 0, messages: x.messages.map((m) => ({ ...m, seen: true })) } : x));
   drawList();
   api.setSeen(v.account.id, v.folder.path, uids, true).then(() => v.onChange(), (e) => undoOnFailure(v, e));
@@ -757,8 +815,9 @@ function markUnread(t) {
   const v = view;
   const last = t.messages.filter((m) => m.path === v.folder.path).at(-1);
   if (!last) return;
+  v.readSeq.set(t.id, (v.readSeq.get(t.id) || 0) + 1);
   v.threads = v.threads.map((x) => (x.id === t.id ? { ...x, unread: 1, messages: x.messages.map((m) => (m === last ? { ...m, seen: false } : m)) } : x));
-  drawList();
   if (v.selected === t.id) showEmptyReader();
+  drawList();
   api.setSeen(v.account.id, v.folder.path, [last.uid], false).then(() => v.onChange(), (e) => undoOnFailure(v, e));
 }

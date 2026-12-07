@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { cleanKit, IMAGE_ROLES } from "./kit-schema.mjs";
+import { readJson, writeJson as safeWriteJson } from "./safe-json.mjs";
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
@@ -17,10 +18,7 @@ function dirOf(id) {
 }
 
 function writeJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, file);
+  safeWriteJson(file, data);
 }
 
 function readKit(id) {
@@ -81,15 +79,17 @@ export function removeImage(id, role) {
   const images = { ...kit.images };
   delete images[role];
   const saved = save(id, { ...kit, images });
-  if (file) fs.rmSync(path.join(dirOf(id), file), { force: true });
+  if (file && !Object.values(images).includes(file)) fs.rmSync(path.join(dirOf(id), file), { force: true });
   return saved;
 }
 
 export async function remove(id) {
   await shell.trashItem(dirOf(id));
-  const s = readSecrets();
-  delete s[id];
-  writeJson(secretsFile(), s);
+  const s = readSecrets({ strict: true });
+  if (Object.hasOwn(s, id)) {
+    delete s[id];
+    writeJson(secretsFile(), s);
+  }
   return true;
 }
 
@@ -97,11 +97,16 @@ export function importFolder(folder) {
   const raw = JSON.parse(fs.readFileSync(path.join(folder, "brand.json"), "utf8"));
   const clean = cleanKit(raw);
   const created = save("", { ...clean, images: {} });
-  for (const [role, file] of Object.entries(clean.images)) {
-    const src = path.join(folder, file);
-    if (fs.existsSync(src)) setImage(created.id, role, src);
+  try {
+    for (const [role, file] of Object.entries(clean.images)) {
+      const src = path.join(folder, file);
+      if (fs.existsSync(src)) setImage(created.id, role, src);
+    }
+    return readKit(created.id);
+  } catch (e) {
+    try { fs.rmSync(dirOf(created.id), { recursive: true, force: true }); } catch {   }
+    throw e;
   }
-  return readKit(created.id);
 }
 
 export function exportFolder(id, dest) {
@@ -136,17 +141,31 @@ export function imageResolver(kit, mode) {
   };
 }
 
-function readSecrets() {
-  try { return JSON.parse(fs.readFileSync(secretsFile(), "utf8")); } catch { return {}; }
+function readSecrets({ strict = false } = {}) {
+  const isMap = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  try {
+    const data = readJson(secretsFile(), isMap);
+    if (data) return data;
+    if (strict && fs.existsSync(secretsFile())) throw new Error("Saved upload secrets could not be read; refusing to overwrite them.");
+    return {};
+  } catch (e) {
+    if (strict) throw e;
+    return {};
+  }
 }
 
 export function setSecret(id, secret) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("This computer's protected storage is not available, so the secret cannot be saved safely.");
-  writeJson(secretsFile(), { ...readSecrets(), [id]: safeStorage.encryptString(secret).toString("base64") });
+  writeJson(secretsFile(), { ...readSecrets({ strict: true }), [id]: safeStorage.encryptString(secret).toString("base64") });
 }
 
 export function secretFor(id) {
   const enc = readSecrets()[id];
   if (!enc) throw new Error("The browser copy upload secret is not saved for this brand kit. Add it under Settings, Brand kits.");
-  return safeStorage.decryptString(Buffer.from(enc, "base64"));
+  if (!safeStorage.isEncryptionAvailable()) throw new Error("This computer's protected storage is not available.");
+  try {
+    return safeStorage.decryptString(Buffer.from(enc, "base64"));
+  } catch {
+    throw new Error("The browser copy upload secret could not be unlocked. Re-enter it under Settings, Brand kits.");
+  }
 }

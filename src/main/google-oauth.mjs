@@ -41,7 +41,7 @@ function listenForAnswer(state) {
     let u;
     try { u = new URL(req.url, "http://127.0.0.1"); } catch { res.writeHead(400).end(); return; }
     if (u.pathname !== "/") { res.writeHead(404).end(); return; }
-    const reply = (status, text) => res.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(PAGE(text));
+    const reply = (status, text) => res.writeHead(status, { "content-type": "text/html; charset=utf-8", connection: "close" }).end(PAGE(text));
     const fail = (msg) => { reply(400, `${msg} You can close this tab.`); settle.reject(new Error(msg)); };
 
     if (u.searchParams.get("state") !== state) { reply(400, "This does not belong to the sign-in in progress."); return; }
@@ -54,13 +54,19 @@ function listenForAnswer(state) {
   return { server, answer, fail: (e) => settle.reject(e) };
 }
 
-export async function signInWithGoogle({ clientId, clientSecret, loginHint = "", openBrowser, fetchJson, timeoutMs = SIGN_IN_TIMEOUT_MS }) {
+export async function signInWithGoogle({ clientId, clientSecret, loginHint = "", openBrowser, fetchJson, timeoutMs = SIGN_IN_TIMEOUT_MS, signal = null }) {
+  if (signal?.aborted) throw new Error("Google sign-in was cancelled.");
   const { verifier, challenge } = pkcePair();
   const state = crypto.randomBytes(16).toString("hex");
   const { server, answer, fail } = listenForAnswer(state);
-  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  await new Promise((ok, bad) => {
+    server.once("error", (err) => bad(new Error(`Could not start local sign-in listener: ${err.message}`)));
+    server.listen(0, "127.0.0.1", ok);
+  });
   const redirectUri = `http://127.0.0.1:${server.address().port}`;
   const timer = setTimeout(() => fail(new Error("The Google sign-in took too long. Try again.")), timeoutMs);
+  const onAbort = () => fail(new Error("Google sign-in was cancelled."));
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     await openBrowser(authUrl({ clientId, redirectUri, challenge, state, loginHint }));
     const code = await answer;
@@ -73,7 +79,9 @@ export async function signInWithGoogle({ clientId, clientSecret, loginHint = "",
     return { email, name, refreshToken: t.refresh_token, accessToken: t.access_token, expiresIn: Number(t.expires_in) || 3600 };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
     server.close();
+    server.closeAllConnections?.();
   }
 }
 
@@ -83,7 +91,7 @@ export async function refreshAccess({ clientId, clientSecret, refreshToken, fetc
   }).toString());
   if (!t.access_token) {
     throw new Error(t.error === "invalid_grant"
-      ? "The Google sign-in for this account has run out. Remove the account and sign in with Google again."
+      ? "The Google sign-in for this account has run out. Open Settings, edit this account, and sign in with Google again."
       : (t.error_description || "Google did not renew the sign-in."));
   }
   return { accessToken: t.access_token, expiresIn: Number(t.expires_in) || 3600 };
