@@ -197,11 +197,57 @@ window.mailWindowTab = mountWindowTab({
   onState: (cb) => api.onWindowState(cb),
   isMaximized: () => api.isWindowMaximized(),
 });
+const UPDATE_MB = 1024 * 1024;
+const formatUpdateBytes = (b) => (b >= UPDATE_MB ? `${(b / UPDATE_MB).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+const formatUpdateSpeed = (bps) => (bps >= UPDATE_MB ? `${(bps / UPDATE_MB).toFixed(1)} MB/s` : `${Math.max(1, Math.round(bps / 1024))} KB/s`);
+let hiddenDownloadVersion = "";
 
 function showUpdateBar(state) {
-  if (!state?.version) { document.querySelector(".update-bar")?.remove(); return; }
+  if (!state?.version) {
+    hiddenDownloadVersion = "";
+    document.querySelector(".update-bar")?.remove();
+    return;
+  }
+  if (state.download && state.downloading) {
+    if (hiddenDownloadVersion === state.version) return;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(state.percent) || 0)));
+    const total = Math.max(0, Number(state.total) || 0);
+    const transferred = Math.max(0, Number(state.transferred) || 0);
+    const speed = Math.max(0, Number(state.bytesPerSecond) || 0);
+    const hasSize = total > 0;
+    const pctText = hasSize || pct > 0 ? `${pct}%` : "Starting…";
+    const metaText = hasSize
+      ? `${formatUpdateBytes(Math.min(transferred, total))} / ${formatUpdateBytes(total)}${speed > 0 ? ` · ${formatUpdateSpeed(speed)}` : ""}`
+      : "Connecting to download…";
+    const key = `downloading|${state.version}`;
+    const existing = document.querySelector(".update-bar");
+    if (existing && existing.dataset.state === key) {
+      existing.querySelector(".update-pct").textContent = pctText;
+      existing.querySelector(".update-meta").textContent = metaText;
+      const meter = existing.querySelector(".update-meter");
+      const fill = existing.querySelector(".update-fill");
+      meter.setAttribute("aria-valuenow", String(pct));
+      fill.classList.toggle("indeterminate", !hasSize && pct === 0);
+      fill.style.width = hasSize || pct > 0 ? `${pct}%` : "";
+      return;
+    }
+    existing?.remove();
+    const fill = h("span", { class: !hasSize && pct === 0 ? "update-fill indeterminate" : "update-fill" });
+    if (hasSize || pct > 0) fill.style.width = `${pct}%`;
+    const bar = h("div", { class: "update-bar downloading", role: "status", "data-state": key },
+      h("div", { class: "update-info" },
+        h("div", { class: "update-head" },
+          h("span", {}, `Downloading Mail ${state.version}`),
+          h("span", { class: "update-pct" }, pctText)),
+        h("div", { class: "update-meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct), "aria-label": `Downloading Mail ${state.version}` }, fill),
+        h("div", { class: "update-meta" }, metaText)),
+      h("button", { type: "button", class: "quiet", onclick: () => { hiddenDownloadVersion = state.version; bar.remove(); } }, "Hide"));
+    document.body.append(bar);
+    return;
+  }
+  hiddenDownloadVersion = "";
   const shown = document.querySelector(".update-bar");
-  const key = `${state.version}|${Boolean(state.download)}|${Boolean(state.downloading)}|${state.error || ""}`;
+  const key = `${state.version}|${Boolean(state.download)}|${state.error || ""}`;
   if (shown && shown.dataset.state === key) return;
   shown?.remove();
   const label = state.download
@@ -209,10 +255,11 @@ function showUpdateBar(state) {
     : `Mail ${state.version} is ready. Restart to update.`;
   const bar = h("div", { class: "update-bar", role: "status", "data-state": key },
     h("span", { title: state.error || null }, label),
-    state.download ? h("button", { type: "button", class: "primary", disabled: Boolean(state.downloading), onclick: async (e) => {
+    state.download ? h("button", { type: "button", class: "primary", onclick: async (e) => {
       const button = e.currentTarget;
       button.disabled = true;
-      button.textContent = "Downloading...";
+      button.textContent = "Starting…";
+      hiddenDownloadVersion = "";
       try {
         if (!(await api.downloadUpdate())) {
           button.disabled = false;
@@ -221,7 +268,7 @@ function showUpdateBar(state) {
       } catch (err) {
         showUpdateBar({ version: state.version, download: true, error: err?.message || "Download failed." });
       }
-    } }, state.downloading ? "Downloading..." : state.error ? "Try again" : "Download") : h("button", { type: "button", class: "primary", onclick: async (e) => {
+    } }, state.error ? "Try again" : "Download") : h("button", { type: "button", class: "primary", onclick: async (e) => {
       const button = e.currentTarget;
       button.disabled = true;
 
@@ -237,6 +284,7 @@ async function startApp() {
     api.updateState().then(showUpdateBar, () => {});
     const [info, presets] = await Promise.all([api.info(), api.presets()]);
     ctx.presets = presets;
+    ctx.version = info.version || "";
     if (info.demo) document.title = "Mail (demo)";
     const [accounts, kits] = await Promise.all([
       api.listAccounts(),

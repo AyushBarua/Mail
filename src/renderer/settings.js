@@ -62,6 +62,27 @@ function picturesSection() {
   return box;
 }
 
+function updatesSection(ctx) {
+  const status = h("p", { class: "meta", role: "status" }, ctx.version ? `Installed version: Mail ${ctx.version}.` : "Checking version...");
+  const checkBtn = h("button", { type: "button", onclick: async () => {
+    checkBtn.disabled = true;
+    status.textContent = "Checking for updates...";
+    try {
+      const r = await api.checkUpdates();
+      if (r.status === "ready") status.textContent = `Mail ${r.version} is downloaded and ready to install.`;
+      else if (r.status === "available") status.textContent = `Version ${r.version} is available — use the update bar to download it.`;
+      else if (r.status === "up-to-date") status.textContent = `You are up to date (Mail ${ctx.version || "latest"}).`;
+      else if (r.status === "disabled") status.textContent = "Automatic updates are off in this session.";
+      else status.textContent = r.error || "Could not check for updates.";
+    } catch (e) {
+      status.textContent = e.message || "Could not check for updates.";
+    } finally {
+      checkBtn.disabled = false;
+    }
+  } }, "Check for updates");
+  return h("div", { class: "card" }, status, h("div", { class: "actions" }, checkBtn));
+}
+
 export function settingsPage(ctx) {
   const list = ctx.accounts.length
     ? ctx.accounts.map((a) => h("div", { class: "card account" },
@@ -104,6 +125,8 @@ export function settingsPage(ctx) {
     h("h2", { class: "section-gap" }, "Templates"),
     ...templates,
     h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => (location.hash = "#template/new") }, "New template")),
+    h("h2", { class: "section-gap" }, "Updates"),
+    updatesSection(ctx),
   );
   import("./private-settings.js").then((m) => m.addPrivateSettings(page), () => {});
   return page;

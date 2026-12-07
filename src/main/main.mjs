@@ -490,11 +490,12 @@ function registerHandlers() {
 }
 
 function registerWindowHandlers() {
-  handle("app:info", () => ({ demo: DEMO }));
+  handle("app:info", () => ({ demo: DEMO, version: app.getVersion() }));
 
   handle("update:state", () => updates.state());
   handle("update:install", () => updates.install());
   handle("update:download", () => updates.download());
+  handle("update:check", () => (updates.check ? updates.check() : { status: "disabled" }));
 
   handle("window:close", () => win?.close());
   handle("window:minimize", () => win?.minimize());
