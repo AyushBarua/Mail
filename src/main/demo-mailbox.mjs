@@ -40,8 +40,11 @@ const FOLDERS = [
   { path: "INBOX", name: "Inbox", special: "\\Inbox" },
   { path: "Sent", name: "Sent", special: "\\Sent" },
   { path: "Archive", name: "Archive", special: "\\Archive" },
+  { path: "Junk", name: "Junk", special: "\\Junk" },
   { path: "Trash", name: "Trash", special: "\\Trash" },
 ];
+
+const MOVE_TARGETS = new Map([["archive", "Archive"], ["trash", "Trash"], ["inbox", "INBOX"], ["junk", "Junk"]]);
 
 export function createDemo(file = "") {
   let store = (file && fromFile(file)) || seed();
@@ -74,7 +77,9 @@ export function createDemo(file = "") {
       return true;
     },
     async move(_id, path, uids, target) {
-      const dest = { archive: "Archive", trash: "Trash", inbox: "INBOX" }[target];
+      const dest = MOVE_TARGETS.get(target);
+      if (!dest) throw new Error("Unknown destination.");
+      if (dest === path) return true;
       const hit = new Set(pick(path, uids));
       store = store.map((m) => (hit.has(m) ? { ...m, path: dest, uid: nextUid, key: `${dest}:${nextUid++}` } : m));
       return true;
@@ -86,6 +91,12 @@ export function createDemo(file = "") {
     async sentReplies(_id, ids) {
       const set = new Set(ids);
       return listOf("Sent").filter((m) => set.has(m.inReplyTo) || m.references.some((r) => set.has(r))).map(strip);
+    },
+    async historyWith(_id, address) {
+      const who = String(address || "").toLowerCase();
+      const fromThem = listOf("INBOX").filter((m) => (m.from || []).some((p) => (p.address || "").toLowerCase() === who));
+      const toThem = listOf("Sent").filter((m) => [...(m.to || []), ...(m.cc || [])].some((p) => (p.address || "").toLowerCase() === who));
+      return [...fromThem, ...toThem].map(strip);
     },
     async appendSent(_id, raw) {
       const p = await simpleParser(raw);

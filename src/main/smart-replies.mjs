@@ -1,3 +1,5 @@
+import { NO_REPLY_RE } from "./mail-kind.mjs";
+
 const MAX_SUGGESTIONS = 3;
 
 const OFFER_RE = /\b((pleased|happy|delighted|glad|excited) to (offer|inform you that you|let you know that you|extend)|offer letter|you('ve| have) been (selected|shortlisted for the (role|position|internship))|we would like to offer|we'd like to offer|congratulations[^.!\n]{0,40}\b(offer|selected))\b/i;
@@ -32,20 +34,41 @@ const APPLY_RE = /\b(apply|application|regist\w*)\b/i;
 const ASKS_ME_RE = /\b(please|kindly|need|must|should|you have to|(encourage|ask|request|remind) you to|make sure|remember to|don'?t forget)\b/i;
 const THANKS_RE = /\b(thank you|thanks|thankyou|grateful|appreciate)\b/i;
 const NEWS_RE = /\b(fyi|for your information|just (wanted|a quick note) to (let you know|update)|update|heads up|please note|note that|has been (moved|changed|updated|postponed|cancelled|rescheduled))\b/i;
-const TITLE_RE = /^(dr|prof|professor|mr|mrs|ms|sir|madam)\.?$/i;
+const ABBR_TITLE_RE = /^(dr|prof|mr|mrs|ms)\.?$/i;
+const FULL_TITLE_RE = /^(professor|sir|madam)\.?$/i;
+const POST_NOMINAL_RE = /^(?:ph\.?d\.?|m\.?d\.?|m\.?sc\.?|b\.?sc\.?|m\.?tech\.?|b\.?tech\.?|m\.?b\.?a\.?|m\.?a\.?|b\.?a\.?|j\.?d\.?|d\.?d\.?s\.?|ll\.?m\.?|ll\.?b\.?|d\.?phil\.?|ed\.?d\.?|jr\.?|sr\.?|ii|iii|iv|esq\.?|cpa|rn|pe|ret\.?|frs|fieee)$/i;
 const NOT_A_PERSON = new Set(["update", "alert"]);
-const SHARE_WORDS = new Set(["details", "availability", "links", "link"]);
+const THE_SHARE_WORDS = new Set(["details", "links", "link"]);
+const NOT_ATTACHABLE_RE = /\b(availability|details|links?|github|website)\b/i;
+
+function isNoReplyAddress(address) {
+  const local = String(address || "").toLowerCase().split("@")[0];
+  return Boolean(local) && (NO_REPLY_RE.test(local) || /no[-_.]?reply|do[-_.]?not[-_.]?reply/i.test(local));
+}
 
 function greetingName(p) {
-  const name = String(p?.name || "").replace(/["']/g, "").replace(/\(.*?\)/g, "").trim();
-  if (TEAM_NAME_RE.test(name)) return "";
-  const parts = name.split(/\s+/);
-  if (TITLE_RE.test(parts[0] || "") && parts.length > 1) {
-    const title = parts[0].replace(/\.?$/, ".");
-    return `${title[0].toUpperCase()}${title.slice(1)} ${parts[parts.length - 1]}`;
+  let name = String(p?.name || "").replace(/["']/g, "").replace(/\(.*?\)/g, "").trim();
+  if (!name || TEAM_NAME_RE.test(name)) return "";
+  const commaIdx = name.indexOf(",");
+  if (commaIdx > 0 && name.slice(0, commaIdx).trim().split(/\s+/).length >= 2) {
+    name = name.slice(0, commaIdx).trim();
+  }
+  const parts = name
+    .split(/\s+/)
+    .map((w) => w.replace(/^,+|,+$/g, ""))
+    .filter(Boolean);
+  while (parts.length > 1 && POST_NOMINAL_RE.test(parts[parts.length - 1])) parts.pop();
+  if (parts.length > 1 && (ABBR_TITLE_RE.test(parts[0]) || FULL_TITLE_RE.test(parts[0]))) {
+    const last = parts[parts.length - 1];
+    if (POST_NOMINAL_RE.test(last) || !/^[\p{L}][\p{L}.-]*$/u.test(last)) return "";
+    const rawTitle = parts[0].replace(/\.+$/, "");
+    const title = `${rawTitle[0].toUpperCase()}${rawTitle.slice(1).toLowerCase()}${ABBR_TITLE_RE.test(parts[0]) ? "." : ""}`;
+    return `${title} ${last}`;
   }
   const first = parts[0] || "";
-  return /^[\p{L}][\p{L}.-]*$/u.test(first) && first.length > 1 ? first : "";
+  return /^[\p{L}][\p{L}.-]*$/u.test(first) && first.length > 1
+    && !POST_NOMINAL_RE.test(first) && !ABBR_TITLE_RE.test(first) && !FULL_TITLE_RE.test(first)
+    ? first : "";
 }
 
 export function whenText(event, now = new Date()) {
@@ -74,7 +97,8 @@ function askedFor(text) {
 const whole = (greet, line) => `${greet}\n\n${line}\n\nRegards,`;
 
 export function suggestReplies(mail) {
-  if (mail.mine || NOT_A_PERSON.has(mail.kind)) return [];
+  if (!mail || mail.mine || NOT_A_PERSON.has(mail.kind) || NOT_A_PERSON.has(mail.rawKind)) return [];
+  if (!mail.personal && isNoReplyAddress(mail.from?.address)) return [];
   const raw = String(mail.text || "").slice(0, 5000);
   const text = raw.replace(SIGNOFF_RE, "");
   if (!raw.trim()) return [];
@@ -119,9 +143,15 @@ export function suggestReplies(mail) {
   }
   const thing = askedFor(words);
   if (thing) {
-    const theirs = SHARE_WORDS.has(thing) ? `the ${thing}` : `my ${thing}`;
+    const theirs = THE_SHARE_WORDS.has(thing) ? `the ${thing}` : `my ${thing}`;
     add(`Sure, I will share ${theirs} today.`);
-    add(`Please find ${theirs} attached.`);
+    if (!NOT_ATTACHABLE_RE.test(thing)) {
+      add(`Please find ${theirs} attached.`);
+    } else if (/\bavailability\b/i.test(thing)) {
+      add("I'm available this week. Please let me know a time that suits you.");
+    } else {
+      add(`I'll send ${theirs} over shortly.`);
+    }
   }
   if (CONFIRM_RE.test(words)) {
     add("Yes, I confirm. Thank you.");

@@ -15,10 +15,10 @@ const MEETING_HOSTS = [
   [/https:\/\/[\w-]+\.webex\.com\/[^\s<>")]+/i, "Join Webex"],
 ];
 
-const CODE_TOKEN = /(?<![\w₹$.,/:-])(?:[A-Z]-)?(\d{4,8}|(?=[A-Z0-9]*\d[A-Z0-9]*\d)[A-Z0-9]{5,8})(?![\w%/:-]|[.,]\d)/g;
+const CODE_TOKEN = /(?<!\d:)(?<!::)(?<![\w₹$€£.,/-])(?:[A-Z]-)?(\d{4,8}|(?=[A-Z0-9]*\d[A-Z0-9]*\d)[A-Z0-9]{5,8})(?![\w%/:-]|[.,]\d)/g;
 const looksLikeYear = (t) => /^(19|20)\d\d$/.test(t);
 
-const GROUPED_CODE = /(?<![\w₹$.,/:-])(\d{1,3}(?:[ -]\d{1,3}){1,5})(?![\w%/:-]|[.,]\d|[ -]\d)/g;
+const GROUPED_CODE = /(?<!\d:)(?<!::)(?<![\w₹$€£.,/-])(\d{1,3}(?:[ -]\d{1,3}){1,5})(?![\w%/:-]|[.,]\d|[ -]\d)/g;
 const CODE_WORD_AT = /\b(otp|one[- ]time (pass(word|code)|code)|verification|verify|security code|passcode|login code|sign[- ]?in code|auth(entication)? code|confirmation code|pin|code)\b/gi;
 
 export function findCode(text, subject = "") {
@@ -39,8 +39,9 @@ export function findCode(text, subject = "") {
       if (/^X{2,}/i.test(c.token)) continue;
       const near = source.slice(Math.max(0, c.index - 80), c.index + c.len + 80);
       if (!CODE_WORDS.test(near) && !/\bcode\b/i.test(near)) continue;
-      const before = source.slice(Math.max(0, c.index - 30), c.index);
-      if (/(order|invoice|ticket|pnr|booking|account|a\/c|txn|transaction|ref(erence)?|phone|mobile|call)\s*(no\.?|number|id|#)?\s*:?\s*$/i.test(before)) continue;
+      const before = source.slice(Math.max(0, c.index - 35), c.index);
+      if (/(order|invoice|ticket|pnr|booking|account|a\/c|txn|transaction|ref(?:erence)?|tracking|shipment|awb|case|receipt|customer|member|user|policy|claim|phone|mobile|tel(?:ephone)?|helpline|support|toll[- ]?free|fax|whatsapp|sms|dial|ext\.?|rs\.?|inr|usd|eur|gbp|aud|cad|amount|total|price|paid|fee|cost|balance|[₹$€£])\s*(?:no\.?|number|id)?\s*(?:[:#-]\s*)*$/i.test(before)) continue;
+      if (/(?:meeting|conference|dial[- ]?in)\s+(?:id|code|pin)\s*(?:[:#-]\s*)*$/i.test(before)) continue;
       if (/\b[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?$/.test(before)) continue;
 
       if (source[c.index + c.len] === "#" || /\bdial\b/i.test(source.slice(Math.max(0, c.index - 80), c.index))) continue;
@@ -58,8 +59,13 @@ function withoutDecoys(s) {
   const blank = (m) => " ".repeat(m.length);
   return s
     .replace(/\b(?:https?:\/\/|www\.)\S+/gi, blank)
-    .replace(/\b(?:pin\s?code|postal\s?code|zip\s?code|post\s?code)\b\s*[:-]?\s*\d{5,6}\b/gi, blank)
-    .replace(/\b(?:pin\s?code|postal\s?code|zip\s?code|post\s?code)\b/gi, blank);
+    .replace(/\b(?:pin\s?code|postal\s?code|zip(?:\s?code)?|post\s?code)\b\s*[:-]?\s*\d{5,6}\b/gi, blank)
+    .replace(/\b(?:pin\s?code|postal\s?code|zip(?:\s?code)?|post\s?code)\b/gi, blank)
+    .replace(/(?:\b(?:rs\.?|inr|usd|eur|gbp|aud|cad)\s*|[₹$€£]\s*)\d[\d,]*(?:\.\d{1,2})?\b/gi, blank)
+    .replace(/\+\d{1,3}(?:[\s.-]?\(?\d{2,5}\)?){2,4}\b/g, blank)
+    .replace(/\(\d{3}\)\s*\d{3}[\s.-]\d{4}\b/g, blank)
+    .replace(/\b(?:1[- ]?(?:800|888|877|866)|0\d{2,4})[\s-]\d{3,4}[\s-]\d{3,4}\b/g, blank)
+    .replace(/\b\d{5}[\s-]\d{5}\b|\b\d{3}[\s-]\d{3}[\s-]\d{4}\b/g, blank);
 }
 
 export function findLinks(text) {
@@ -72,8 +78,23 @@ export function findLinks(text) {
 }
 
 const MONTH = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const WEEKDAY_RES = [
+  /\b(?:sun|sunday)\b/i,
+  /\b(?:mon|monday)\b/i,
+  /\b(?:tue|tues|tuesday)\b/i,
+  /\b(?:wed|wednesday)\b/i,
+  /\b(?:thu|thur|thurs|thursday)\b/i,
+  /\b(?:fri|friday)\b/i,
+  /\b(?:sat|saturday)\b/i,
+];
 const HOUR_MS = 60 * 60 * 1000;
+
+function ordinal(n) {
+  const d = Number(n);
+  const mod100 = d % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${d}th`;
+  return `${d}${["th", "st", "nd", "rd"][d % 10] || "th"}`;
+}
 
 function prepare(text) {
   let t = text;
@@ -87,7 +108,7 @@ function prepare(text) {
 
   t = t.replace(/\bkal\b/gi, "tomorrow").replace(/\bparso[n]?\b/gi, "the day after tomorrow")
     .replace(/\b(\d{1,2})\s*baje\b/gi, "$1:00").replace(/\bshaam\b/gi, "evening").replace(/\bsubah\b/gi, "morning")
-    .replace(/\b(\d{1,2}) tarikh\b/gi, "the $1th");
+    .replace(/\b(\d{1,2})\s+tarikh\b/gi, (_, d) => `the ${ordinal(d)}`);
   return t;
 }
 
@@ -97,8 +118,9 @@ const ORDINAL_DAY = {
     const day = Number(match[1]);
     if (day < 1 || day > 31) return null;
     const ref = context.reference?.instant || context.refDate;
-    const d = new Date(ref.getFullYear(), ref.getMonth() + (day < ref.getDate() ? 1 : 0), day);
-    return { day: d.getDate(), month: d.getMonth() + 1, year: d.getFullYear() };
+    const first = new Date(ref.getFullYear(), ref.getMonth() + (day < ref.getDate() ? 1 : 0), 1);
+    const lastDay = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+    return { day: Math.min(day, lastDay), month: first.getMonth() + 1, year: first.getFullYear() };
   },
 };
 const PARSER = chrono.en.GB.clone();
@@ -106,8 +128,8 @@ PARSER.parsers.unshift(ORDINAL_DAY);
 
 function slashWeekdayFix(r, start, text, when) {
   if (!/\b\d{1,2}[/.-]\d{1,2}\b(?![/.-]\d)/.test(r.text) || r.start.isCertain("year")) return start;
-  const around = text.slice(Math.max(0, r.index - 30), r.index + r.text.length + 60).toLowerCase();
-  const named = r.start.isCertain("weekday") ? r.start.get("weekday") : WEEKDAYS.findIndex((w) => new RegExp(String.raw`\b${w}`).test(around));
+  const around = text.slice(Math.max(0, r.index - 30), r.index + r.text.length + 60);
+  const named = r.start.isCertain("weekday") ? r.start.get("weekday") : WEEKDAY_RES.findIndex((re) => re.test(around));
   if (named < 0) return start;
   const day = r.start.get("month"), month = r.start.get("day");
   if (month > 12) return start;
@@ -149,13 +171,13 @@ export function findEvents(text, subject = "", sent = new Date(), sender = "") {
         base.end = r.end ? at(r.end) : null;
         base.allDay = false;
         base.words = words.slice(base.index, r.index + r.text.length).replace(/\s+/g, " ").trim();
-        base.s = s;
         lastDate = null;
       }
       continue;
     }
 
-    if (!allDay && !s.isCertain("meridiem") && !/morning|subah/i.test(r.text) && s.get("hour") >= 1 && s.get("hour") <= 7) {
+    const explicit24h = /\b0\d[:.]\d\d\b|\b\d{1,2}[:.]\d\d\s*hrs?\b/i.test(r.text);
+    if (!allDay && !s.isCertain("meridiem") && !explicit24h && !/morning|subah/i.test(r.text) && s.get("hour") >= 1 && s.get("hour") <= 7) {
       start = new Date(start.getTime() + 12 * HOUR_MS);
       if (end) end = new Date(end.getTime() + 12 * HOUR_MS);
     }
@@ -200,7 +222,10 @@ export function findEvents(text, subject = "", sent = new Date(), sender = "") {
     const key = allDay ? start.toDateString() : start.toISOString();
     if (seen.has(key)) continue;
     seen.add(key);
-    let end = c.end && c.end.getTime() > start.getTime() ? c.end : new Date(start.getTime() + (allDay ? DAY_MS : HOUR_MS));
+    const nextDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, d.getHours(), d.getMinutes());
+    const end = allDay
+      ? nextDay(c.end && c.end.getTime() > start.getTime() ? c.end : start)
+      : (c.end && c.end.getTime() > start.getTime() ? c.end : new Date(start.getTime() + HOUR_MS));
 
     const { title, sentence } = eventTitle(words, c.index, fallback, sender);
     out.push({ title, start: start.toISOString(), end: end.toISOString(), allDay, words: c.words, sentence });
@@ -216,8 +241,10 @@ const dayStamp = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDa
 export function calendarUrl(event, details = "") {
   const start = new Date(event.start);
   const end = new Date(event.end);
+  const nextStart = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  const endDay = !Number.isNaN(end.getTime()) && dayStamp(end) > dayStamp(start) ? end : nextStart;
   const dates = event.allDay
-    ? `${dayStamp(start)}/${dayStamp(new Date(Math.max(end.getTime(), start.getTime() + DAY_MS)))}`
+    ? `${dayStamp(start)}/${dayStamp(endDay)}`
     : `${utcStamp(start)}/${utcStamp(end)}`;
   const q = new URLSearchParams({ action: "TEMPLATE", text: String(event.title || "").slice(0, 200), dates, details: String(details).slice(0, 500) });
   return `https://calendar.google.com/calendar/render?${q}`;

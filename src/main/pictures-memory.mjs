@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readJson, writeJson, renameWithRetry } from "./safe-json.mjs";
 
 export const MAX_REMEMBERED = 5000;
 
@@ -19,9 +20,9 @@ export function createPictureMemory(file) {
 
   const save = () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + ".tmp";
+    const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify([...keys]));
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   };
 
   return {
@@ -39,7 +40,8 @@ export function createPictureMemory(file) {
 
 export function pictureKey(account, parsed, folder, uid) {
   const id = String(parsed?.messageId || "").trim();
-  return id ? `${account}|${id}` : `${account}|${folder}#${uid}`;
+  const base = `${account}|${folder}#${uid}`;
+  return id ? `${base}|${id}` : base;
 }
 
 export function senderPictureKey(account, address) {
@@ -49,12 +51,16 @@ export function senderPictureKey(account, address) {
 
 export const PICTURE_MODES = ["always", "ask"];
 
+const isModeRecord = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v) && PICTURE_MODES.includes(v.mode));
+
 export function createPictureMode(file) {
   let mode = null;
   const read = () => {
     if (mode) return mode;
-    try { const saved = JSON.parse(fs.readFileSync(file, "utf8")).mode; mode = PICTURE_MODES.includes(saved) ? saved : "always"; }
-    catch { mode = "always"; }
+    try {
+      const saved = readJson(file, isModeRecord);
+      mode = saved ? saved.mode : "always";
+    } catch { mode = "always"; }
     return mode;
   };
   return {
@@ -62,8 +68,7 @@ export function createPictureMode(file) {
     set(next) {
       if (!PICTURE_MODES.includes(next)) throw new Error("Unknown picture setting.");
       mode = next;
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify({ mode }));
+      writeJson(file, { mode }, isModeRecord);
       return mode;
     },
   };

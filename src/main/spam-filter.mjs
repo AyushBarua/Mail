@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import { renameWithRetry } from "./safe-json.mjs";
 
 export function isSpam({ choice = "", sender = "unknown", warnings = [] } = {}) {
   if (choice === "spam") return true;
-  if (choice === "ok") return sender === "fail" && warnings.length > 0 ? true : false;
+  if (choice === "ok") return false;
   return sender === "fail" && warnings.length > 0;
 }
 
@@ -29,10 +30,10 @@ export function createSpamMemory(file) {
 
   function save() {
     if (!file) return;
-    const tmp = `${file}.tmp`;
+    const tmp = `${file}.${process.pid}.tmp`;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify({ choices, moved }));
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   }
 
   return {

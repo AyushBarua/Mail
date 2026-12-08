@@ -55,10 +55,10 @@ export function predict(model, feats) {
   return Object.fromEntries(KINDS.map((k, i) => [k, exp[i] / sum]));
 }
 
-const ALERT_SUBJECT_RE = /\b(otp|one[- ]time password|security code|verification code|verify your|confirm your (email|account)|receipt|your order|order (confirmed|placed|#)|has (been )?shipped|out for delivery|delivered|statement|booking confirm\w*|e-?ticket|ticket (booked|confirmed)|application received|thank you for (applying|your application)|new (sign-?in|login)|sign-?in attempt|password reset|reset your password|payment (received|successful)|transaction alert|\w+ successful|successfully|invoice|bill (generated|for)|(your|e-?|qr|train|flight|bus|movie|metro|match) tickets?|reservation confirmed|your application (to|for|was)|application sent|email verification|credited|debited|acknowledge?ment|renewed|expiring|pickup scheduled)\b/i;
+const ALERT_SUBJECT_RE = /\b(otp|one[- ]time (password|pass ?code|code|pin)|security code|verification code|passcode|(log ?in|sign-?in) code|confirmation code|verify your|confirm your (email|account)|receipt|your order|order (confirmed|placed|#)|has (been )?shipped|out for delivery|delivered|(account|bank|credit card|card|monthly|billing|e-?account|consolidated|mini) statement|booking confirm\w*|e-?ticket|ticket (booked|confirmed)|application received|thank you for (applying|your application)|new (sign-?in|login)|sign-?in attempt|security alert|password reset|reset your password|payment (received|successful|failed|declined|unsuccessful|overdue)|(failed|declined) payment|card declined|charge failed|unable to process (your )?payment|transaction alert|(payment|order|booking|transaction|transfer|recharge|application|registration|account|request|verification|submission) (was |has been )?(completed )?successfully|(submitted|registered|booked|verified|processed|activated|updated|completed|paid|delivered|received) successfully|\w+ successful|your\b[^.!?\n]{0,25}\binvoice\b|\binvoice (is ready|generated|paid|due|#|no\.?|number|\d{3,})|(tax|billing|monthly|payment) invoice|bill (generated|for)|(your|e-?|qr|train|flight|bus|movie|metro|match) tickets?|reservation confirmed|your application (to|for|was)|application sent|email verification|credited|debited|acknowledge?ment|renewed|expiring|pickup scheduled)\b/i;
 
 const OTP_RE = /\b(otp|one[- ]time (password|pass ?code|code|pin)|verification code|security code|(log ?in|sign-?in) code|passcode)\b/i;
-const PAYMENT_RE = /\b(payments?|paid|debit(ed)?|credit(ed)?|transactions?|receipt|invoice|bill|refund|statement|upi|emi|autopay|mandate|recharge|purchase)\b|₹|\b(rs|inr)\.? ?\d/i;
+const PAYMENT_RE = /\b(payments?|paid|debit(ed)?|credit(ed)?|transactions?|receipt|invoice|bill|refund|statement|upi|emi|autopay|mandate|recharge|purchase|card declined|charge failed)\b|₹|\b(rs|inr)\.? ?\d/i;
 const STATUS_RE = /\b(booking|e-?tickets?|tickets? (booked|confirmed)|reservation|pnr|itinerary|appointment|check-?in|your order|order (confirmed|placed|#)|shipped|out for delivery|delivered|pickup scheduled|your application|application (received|sent)|thank you for applying|sign-?in|log ?in attempt|new login|password|verify your|confirm your (email|account)|email verification|(case|ticket|request) ?#? ?\d{4,})/i;
 
 export function tabFor(m, kind, choices = {}) {
@@ -71,14 +71,15 @@ export function tabFor(m, kind, choices = {}) {
 
 function certainKind(m, choices, wroteTo) {
   const sender = senderOf(m);
+  const subject = String(m.subject || "");
   if (KINDS.includes(choices[sender])) return choices[sender];
   if (m.auto) return "alert";
-  if (/^(support|help|care|billing|accounts|noreply|no-reply)@/.test(sender) && ALERT_SUBJECT_RE.test(String(m.subject || "")) && !/^\s*(re|fwd?):/i.test(String(m.subject || ""))) return "alert";
+  if (/^(support|help|care|billing|accounts|noreply|no-reply)@/.test(sender) && ALERT_SUBJECT_RE.test(subject) && !/^\s*(re|fwd?):/i.test(subject)) return "alert";
   if (wroteTo.has(sender) && m.kind !== "update") return "person";
-  if (m.kind === "update" && ALERT_SUBJECT_RE.test(String(m.subject || ""))) return "alert";
+  if (m.kind === "update" && ALERT_SUBJECT_RE.test(subject)) return "alert";
   if (m.kind === "update" || m.kind === "alert") return m.kind;
   if (m.personal) return "person";
-  if (ALERT_SUBJECT_RE.test(String(m.subject || ""))) return "alert";
+  if (ALERT_SUBJECT_RE.test(subject) && !/^\s*(re|fwd?):/i.test(subject)) return "alert";
   return null;
 }
 
@@ -138,7 +139,17 @@ export function createSorter(dir, cache) {
     if (!page?.threads) return page;
     const k = learn(acc, String(own || "").toLowerCase());
     const know = { choices: choices[acc] || {}, wroteTo: k.wroteTo, model: k.model };
-    return { ...page, threads: page.threads.map((t) => ({ ...t, messages: t.messages.map((m) => ({ ...m, kind: tabFor(m, kindOf(m, know), know.choices) })) })) };
+    return {
+      ...page,
+      threads: page.threads.map((t) => ({
+        ...t,
+        messages: t.messages.map((m) => {
+          const rawKind = kindOf(m, know);
+          const tab = tabFor(m, rawKind, know.choices);
+          return { ...m, kind: tab, tab, rawKind };
+        }),
+      })),
+    };
   }
 
   function choose(acc, address, kind) {

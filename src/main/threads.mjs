@@ -1,4 +1,7 @@
 const PREFIX = /^\s*((re|fw|fwd|aw|sv|wg)(\[\d+\])?\s*:\s*)+/i;
+const REPLY_PREFIX = /^\s*(re|aw|sv)(\[\d+\])?\s*:/i;
+const LEADING_REPLIES = /^\s*((re|aw|sv)(\[\d+\])?\s*:\s*)+/i;
+const FWD_PREFIX = /^\s*(fw|fwd|wg)(\[\d+\])?\s*:/i;
 
 export function normalizeSubject(subject) {
   return String(subject || "").replace(PREFIX, "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -9,7 +12,9 @@ export function parseIds(value) {
   return [...new Set(found)];
 }
 
-const isReply = (subject) => PREFIX.test(String(subject || ""));
+const isReply = (subject) => REPLY_PREFIX.test(String(subject || ""));
+const isForward = (subject) => FWD_PREFIX.test(String(subject || ""));
+const isReplyToForward = (subject) => isReply(subject) && FWD_PREFIX.test(String(subject || "").replace(LEADING_REPLIES, ""));
 
 export function groupThreads(messages) {
   const parent = new Map();
@@ -34,11 +39,16 @@ export function groupThreads(messages) {
   const bySubject = new Map();
   for (const m of messages) {
     const s = normalizeSubject(m.subject);
-    if (s && !bySubject.has(s)) bySubject.set(s, `m:${m.key}`);
+    if (!s) continue;
+    const key = isForward(m.subject) || isReplyToForward(m.subject) ? `fwd:${s}` : s;
+    if (!bySubject.has(key)) bySubject.set(key, `m:${m.key}`);
   }
   for (const m of messages) {
     if (m.inReplyTo || m.references?.length || !isReply(m.subject)) continue;
-    const other = bySubject.get(normalizeSubject(m.subject));
+    const s = normalizeSubject(m.subject);
+    if (!s) continue;
+    const key = isReplyToForward(m.subject) ? `fwd:${s}` : s;
+    const other = bySubject.get(key);
     if (other) join(`m:${m.key}`, other);
   }
 

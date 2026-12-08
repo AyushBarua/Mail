@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDomain } from "tldts";
+import { renameWithRetry } from "./safe-json.mjs";
 
 const CR_LF_FOLD = /\r?\n[ \t]+/g;
 const MIN_LEARN = 10;
@@ -15,29 +16,76 @@ const orgOf = (domain) => {
 };
 
 const domainOf = (value) => {
-  const v = String(value || "").toLowerCase();
+  const v = String(value || "").trim().replace(/^<|>$/g, "").trim().toLowerCase();
   return v.includes("@") ? v.slice(v.lastIndexOf("@") + 1) : v;
 };
 
 function topValue(headerText) {
   const lines = String(headerText || "").replace(CR_LF_FOLD, " ").split(/\r?\n/);
-  const line = lines.find((l) => /^authentication-results\s*:/i.test(l));
-  return line ? line.slice(line.indexOf(":") + 1) : "";
+  let seenHeader = false;
+  for (const l of lines) {
+    if (!l) {
+      if (seenHeader) break;
+      continue;
+    }
+    seenHeader = true;
+    if (/^authentication-results\s*:/i.test(l)) return l.slice(l.indexOf(":") + 1);
+  }
+  return "";
 }
 
 function parseValue(value) {
+  const clauses = [];
+  let cur = "";
+  let depth = 0;
+  let inQuote = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (inQuote) {
+      if (ch === "\\") {
+        if (i + 1 >= value.length) return { by: "", methods: [] };
+        if (depth === 0) cur += ch + value[i + 1];
+        i++;
+        continue;
+      }
+      if (depth === 0) cur += ch;
+      if (ch === "\"") inQuote = false;
+      continue;
+    }
+    if (depth > 0) {
+      if (ch === "\\") {
+        if (i + 1 >= value.length) return { by: "", methods: [] };
+        i++;
+        continue;
+      }
+      if (ch === "\"") { inQuote = true; continue; }
+      if (ch === "(") { depth++; continue; }
+      if (ch === ")") { depth--; if (depth === 0) cur += " "; continue; }
+      continue;
+    }
+    if (ch === "(") { depth = 1; continue; }
+    if (ch === ")") return { by: "", methods: [] };
+    if (ch === "\"") { inQuote = true; cur += ch; continue; }
+    if (ch === ";") { clauses.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  if (depth !== 0 || inQuote) return { by: "", methods: [] };
+  clauses.push(cur);
 
-  let text = value.replace(/"(?:[^"\\]|\\.)*"/g, "\"\"");
-  for (let before = ""; before !== text;) { before = text; text = text.replace(/\([^()]*\)/g, " "); }
-  if (/[()"]/.test(text.replace(/""/g, ""))) return { by: "", methods: [] };
-  const [first = "", ...parts] = text.split(";");
+  const [first = "", ...parts] = clauses;
   const by = first.trim().split(/\s+/)[0].toLowerCase();
   const methods = [];
   for (const part of parts) {
-    const m = part.trim().match(/^([a-z-]+)\s*=\s*([a-z]+)(.*)$/i);
+    const m = part.trim().match(/^([a-z0-9-]+)\s*=\s*([a-z0-9-]+)(.*)$/i);
     if (!m) continue;
     const props = {};
-    for (const p of m[3].matchAll(/([a-z]+\.[a-z-]+)\s*=\s*"?([^\s";]+)"?/gi)) props[p[1].toLowerCase()] = p[2];
+
+    for (const p of m[3].matchAll(/(?:([a-z0-9-]+(?:\.[a-z0-9-]+)?)\s*=\s*)?((?:"(?:[^"\\]|\\.)*"|[^\s";])+)/gi)) {
+      if (!p[1] || !p[1].includes(".")) continue;
+      const key = p[1].toLowerCase();
+      const val = p[2].replace(/"((?:[^"\\]|\\.)*)"/g, (_, inner) => inner.replace(/\\(.)/g, "$1"));
+      props[key] = key in props && props[key] !== val ? "" : val;
+    }
     methods.push({ method: m[1].toLowerCase(), result: m[2].toLowerCase(), props });
   }
   return { by, methods };
@@ -67,7 +115,7 @@ export function readAuth(headerText, fromAddress) {
   const dmarc = dmarcs[0];
   if (dmarc?.result === "pass") {
     const said = domainFor(dmarc);
-    return out(!said || orgOf(said) === fromOrg ? "pass" : "none");
+    return out(Boolean(said) && orgOf(said) === fromOrg ? "pass" : "none");
   }
 
   const aligned = (m) => orgOf(domainFor(m)) === fromOrg;
@@ -107,12 +155,14 @@ export function createVerifierMemory(file) {
     if (timer) { clearTimeout(timer); timer = null; }
     if (!file) return;
     const data = Object.fromEntries([...seen].map(([acc, m]) => [acc, [...m]]));
-    const tmp = `${file}.tmp`;
+    const tmp = `${file}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(tmp, JSON.stringify(data));
-      fs.renameSync(tmp, file);
-    } catch {   }
+      renameWithRetry(tmp, file);
+    } catch {
+      try { fs.rmSync(tmp, { force: true }); } catch {   }
+    }
   }
 
   const saveSoon = () => {
@@ -143,11 +193,25 @@ export function createVerifierMemory(file) {
       const m = seen.get(acc);
       if (!m?.size) return null;
       const counts = new Map();
-      let withVerdict = 0;
-      for (const by of m.values()) if (by) { counts.set(by, (counts.get(by) || 0) + 1); withVerdict++; }
+
+      for (const by of m.values()) if (by) counts.set(by, (counts.get(by) || 0) + 1);
       let best = null, most = 0;
       for (const [by, n] of counts) if (n > most) { best = by; most = n; }
-      return most >= MIN_LEARN && most >= withVerdict * LEARN_SHARE ? best : null;
+      return most >= MIN_LEARN && most >= m.size * LEARN_SHARE ? best : null;
+    },
+
+    forgetFolder(acc, folder) {
+      const m = seen.get(acc);
+      if (!m || !folder) return;
+      const prefix = `${String(folder).toLowerCase()}:`;
+      let changed = false;
+      for (const key of [...m.keys()]) {
+        if (key.toLowerCase().startsWith(prefix)) {
+          m.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) saveSoon();
     },
     forget(acc) { seen.delete(acc); saveSoon(); },
     saveNow,

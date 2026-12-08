@@ -11,7 +11,8 @@ export function welcomePage(ctx) {
 }
 
 const MB = 1024 * 1024;
-const sizeText = (bytes) => (bytes >= 1024 * MB ? `${(bytes / (1024 * MB)).toFixed(1)} GB`
+const sizeText = (bytes) => (!bytes || bytes <= 0 ? "0 KB"
+  : bytes >= 1024 * MB ? `${(bytes / (1024 * MB)).toFixed(1)} GB`
   : bytes >= MB ? `${Math.round(bytes / MB)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 const budgetText = (mb) => (mb >= 1000 ? `${mb / 1000} GB` : `${mb} MB`);
 

@@ -15,8 +15,13 @@ const PREVIEW_DELAY_MS = 350;
 const REPLY_MAX_PX = 260;
 const LINK_RE = /\bhttps?:\/\/[^\s<>"'()]+[^\s<>"'().,;:!?]/g;
 
+const isMine = (from, own) => {
+  const me = String(own || "").toLowerCase();
+  return Boolean(me && Array.isArray(from) && from.length > 0 && from.every((p) => String(p?.address || "").toLowerCase() === me));
+};
+
 export function chatRow(m, ctx) {
-  const mine = m.from.some((p) => p.address === ctx.own);
+  const mine = isMine(m.from, ctx.own);
   const who = m.from.map((p) => personName(p, ctx.own)).join(", ") || "(unknown sender)";
   const content = h("div", { class: "chat-content" }, h("div", { class: "bubble loading", "aria-label": "Opening" }, h("span"), h("span"), h("span")));
   const row = h("article", { class: `chat-row ${mine ? "mine" : "theirs"}`, "aria-label": `${mine ? "You" : who}, ${timeText(m.date)}` },
@@ -90,7 +95,7 @@ function kindOf(m, msg, ctx) {
   const quotedMe = Boolean(q) && ((ctx.own && quotedWho.includes(ctx.own))
     || (ctx.ownName && quotedWho.replace(/<[^>]*>/, "").trim() === ctx.ownName.trim().toLowerCase()));
   const who = them
-    ? (them.from.some((p) => p.address === ctx.own) ? "you" : them.from[0] ? personName(them.from[0], ctx.own) : "them")
+    ? (isMine(them.from, ctx.own) ? "you" : them.from[0] ? personName(them.from[0], ctx.own) : "them")
     : q ? (quotedMe ? "you" : String(q.who || "").replace(/<[^>]*>/, "").trim()) : "";
   const line = row?.firstLine || them?.subject || String(q?.text || "").replace(/\s+/g, " ").trim().slice(0, 120) || m.subject || "an earlier mail";
   const label = who ? `Replied to ${who}` : "Replied";
@@ -146,6 +151,7 @@ const shortWhen = (e) => {
 };
 
 function smartRow(msg) {
+  if (isFlagged(msg)) return null;
   const s = msg.smart;
   if (!s || (!s.code && !s.events?.length && !s.links?.length)) return null;
   const chips = [];
@@ -640,7 +646,8 @@ export function replyBox(ctx) {
   let suggestSeq = 0;
   function showSuggestions(target, list) {
     suggestFor = target;
-    suggestions = target && target.kind !== "update" && target.kind !== "alert" ? (list || []) : [];
+    const kind = target?.rawKind || target?.kind;
+    suggestions = target && kind !== "update" && kind !== "alert" ? (list || []) : [];
     suggestRow.replaceChildren(...suggestions.map((sug) => h("button", { type: "button", class: "suggest-chip", title: "Write this reply in the box",
       onclick: () => {
         if (!replying || answering !== suggestFor) box.replyTo(suggestFor, false);
@@ -658,9 +665,9 @@ export function replyBox(ctx) {
     const mine = ++suggestSeq;
     if (!target) { showSuggestions(null, []); return; }
     api.open(ctx.account.id, target.path, target.uid, true)
-      .then((m) => { if (ctx.isActive() && mine === suggestSeq) showSuggestions(target, m.smart?.replies); }, () => { if (ctx.isActive() && mine === suggestSeq) showSuggestions(null, []); });
+      .then((m) => { if (ctx.isActive() && mine === suggestSeq) showSuggestions(target, isFlagged(m) ? [] : m.smart?.replies); }, () => { if (ctx.isActive() && mine === suggestSeq) showSuggestions(null, []); });
   };
-  if (ctx.target && !ctx.target.from?.some((p) => p.address === ctx.account.email)) box.suggestFor(ctx.target);
+  if (ctx.target && !isMine(ctx.target.from, ctx.account.email)) box.suggestFor(ctx.target);
   attachMentions(area, box, {
     getPeople: () => people,
     own: ctx.account.email,
@@ -672,7 +679,7 @@ export function replyBox(ctx) {
 
   box.replyTo = (m, toAll = false) => {
     useTarget(m);
-    if ((suggestFor?.uid !== m.uid || suggestFor?.path !== m.path) && !m.from?.some((p) => p.address === ctx.account.email)) box.suggestFor(m);
+    if ((suggestFor?.uid !== m.uid || suggestFor?.path !== m.path) && !isMine(m.from, ctx.account.email)) box.suggestFor(m);
     all = toAll;
     for (const [i, b] of [...allSwitch.querySelectorAll("button")].entries()) b.classList.toggle("on", i === (toAll ? 1 : 0));
     showTo();

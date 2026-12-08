@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import dns from "node:dns";
 import { Agent, fetch as undiciFetch } from "undici";
+import { extractPictureUrls } from "./render-mail.mjs";
 
 export const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_BUDGET_BYTES = 500 * 1024 * 1024;
@@ -20,26 +21,60 @@ const inV4 = (ip, base, bits) => {
   return (n(a) & mask) === (n(b) & mask);
 };
 const PRIVATE_V4 = [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16],
-  ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]];
+  ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15],
+  ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4]];
 
-const v4FromHex = (hi, lo) => {
-  const a = parseInt(hi, 16), b = parseInt(lo, 16);
-  return [a >> 8, a & 255, b >> 8, b & 255].join(".");
-};
+const v4FromGroups = (hi, lo) => [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join(".");
+
+function parseIpv6Groups(ip) {
+  let s = ip;
+  const lastColon = s.lastIndexOf(":");
+  if (lastColon >= 0 && s.slice(lastColon + 1).includes(".")) {
+    const tail = s.slice(lastColon + 1);
+    if (!net.isIPv4(tail)) return null;
+    const p = v4(tail);
+    const hi = ((p[0] << 8) | p[1]).toString(16);
+    const lo = ((p[2] << 8) | p[3]).toString(16);
+    s = `${s.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const parsePart = (part) => (part ? part.split(":").map((g) => parseInt(g, 16)) : []);
+  const left = parsePart(halves[0]);
+  const right = halves.length === 2 ? parsePart(halves[1]) : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  const zeros = 8 - left.length - right.length;
+  if (zeros < 0) return null;
+  const groups = [...left, ...new Array(zeros).fill(0), ...right];
+  if (groups.length !== 8 || groups.some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null;
+  return groups;
+}
 
 export function isPrivateAddress(ip) {
   const s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase();
+  if (!s || s.includes("%")) return true;
   if (net.isIPv4(s)) return PRIVATE_V4.some(([base, bits]) => inV4(s, base, bits));
   if (!net.isIPv6(s)) return true;
-  const mapped = /^(?:0*:)*:?ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(s) || /^::(\d+\.\d+\.\d+\.\d+)$/.exec(s);
-  if (mapped) return isPrivateAddress(mapped[1]);
+  const g = parseIpv6Groups(s);
+  if (!g) return true;
 
-  const hex = /^(?:0*:)*:?ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(s);
-  if (hex) return isPrivateAddress(v4FromHex(hex[1], hex[2]));
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true;
 
-  if (/^64:ff9b:/.test(s) || /^2002:/.test(s)) return true;
-  if (s === "::" || s === "::1") return true;
-  return /^f[cd]/.test(s) || /^fe[89ab]/.test(s) || /^ff/.test(s);
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+    return isPrivateAddress(v4FromGroups(g[6], g[7]));
+  }
+
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return true;
+
+  if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 1)) return true;
+
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+
+  if (g[0] === 0x2001 && (g[1] === 0 || (g[1] === 0x0002 && g[2] === 0) || g[1] === 0x0db8)) return true;
+  if (g[0] === 0x2002) return true;
+
+  if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00) return true;
+  return false;
 }
 
 async function systemLookup(host) {
@@ -86,9 +121,13 @@ export function sniffPicture(buf) {
   return "";
 }
 
+async function dropBody(res) {
+  try { await res?.body?.cancel?.(); } catch {   }
+}
+
 async function readCapped(res, max) {
   const announced = Number(res.headers.get("content-length"));
-  if (announced > max) throw new Error("The picture is too large to keep.");
+  if (announced > max) { await dropBody(res); throw new Error("The picture is too large to keep."); }
   if (!res.body) return Buffer.alloc(0);
   const reader = res.body.getReader();
   const parts = [];
@@ -106,11 +145,7 @@ async function readCapped(res, max) {
 const IMAGE_TYPE_RE = /^image\/(png|jpe?g|pjpeg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)$/i;
 
 export function pictureUrls(html) {
-  const s = String(html || "");
-  const out = new Set();
-  for (const m of s.matchAll(/\b(?:src|background)\s*=\s*["']?\s*(https?:\/\/[^"'\s>]+)/gi)) out.add(m[1]);
-  for (const m of s.matchAll(/url\(\s*["']?\s*(https?:\/\/[^"')\s]+)/gi)) out.add(m[1]);
-  return [...out].map((u) => u.replace(/&amp;/g, "&"));
+  return extractPictureUrls(html);
 }
 
 const keyOf = (url) => crypto.createHash("sha256").update(url).digest("hex");
@@ -176,14 +211,15 @@ export function createPictureCache(dir, { fetchFn = publicOnlyFetch(), budgetByt
       res = await fetchFn(at, { redirect: "manual", signal, headers: { accept: "image/*" }, referrerPolicy: "no-referrer" });
       const next = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
       if (!next) break;
+      await dropBody(res);
       if (hop === MAX_REDIRECTS) throw new Error("The picture address redirects too many times.");
       at = new URL(next, at).href;
     }
-    if (!res.ok) throw new Error(`The picture could not be loaded (${res.status}).`);
+    if (!res.ok) { await dropBody(res); throw new Error(`The picture could not be loaded (${res.status}).`); }
     const said = String(res.headers.get("content-type") || "").split(";")[0].trim();
 
     const vague = !said || /^(application\/octet-stream|binary\/octet-stream|application\/x-download)$/i.test(said);
-    if (!IMAGE_TYPE_RE.test(said) && !vague) throw new Error("That address is not a picture.");
+    if (!IMAGE_TYPE_RE.test(said) && !vague) { await dropBody(res); throw new Error("That address is not a picture."); }
     const body = await readCapped(res, MAX_PICTURE_BYTES);
     const type = IMAGE_TYPE_RE.test(said) ? said : sniffPicture(body);
     if (!type) throw new Error("That address is not a picture.");

@@ -25,11 +25,21 @@ export function whyLine(m, match, text = "") {
     const hit = new RegExp(`(^|[^\\p{L}\\p{N}])(${terms.map(escape).join("|")})`, "iu").exec(flat);
     if (hit) {
       const at = hit.index + hit[1].length;
+      const matchEnd = at + hit[2].length;
       let start = Math.max(0, at - SNIPPET_BEFORE);
-      if (start > 0) start = flat.indexOf(" ", start) + 1 || start;
-      let piece = flat.slice(start, start + SNIPPET_LENGTH);
-      const cut = start + SNIPPET_LENGTH < flat.length;
-      if (cut && piece.lastIndexOf(" ") > 0) piece = piece.slice(0, piece.lastIndexOf(" "));
+      if (start > 0) {
+        const nextSpace = flat.indexOf(" ", start);
+
+        if (nextSpace !== -1 && nextSpace + 1 <= at) start = nextSpace + 1;
+      }
+      const end = Math.max(start + SNIPPET_LENGTH, matchEnd);
+      let piece = flat.slice(start, end);
+      const cut = end < flat.length;
+      if (cut) {
+        const lastSpace = piece.lastIndexOf(" ");
+
+        if (lastSpace > 0 && start + lastSpace >= matchEnd) piece = piece.slice(0, lastSpace);
+      }
       return { label: "", text: `${start > 0 ? "..." : ""}${piece.trim()}${cut ? "..." : ""}`, terms };
     }
   }

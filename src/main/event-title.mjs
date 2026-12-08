@@ -1,5 +1,6 @@
 const MONTH = "jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?";
 const NOT_NAMES = new RegExp(`^(${MONTH}|(mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?|today|tomorrow|tonight|ist|pst|pdt|est|gmt|utc|cet|am|pm|ok|eod|aoe|move|moving|push|shift|cancel|reschedule)$`, "i");
+const NOT_ACRONYMS = /^(hi|hey|dear|all|fyi|asap|urgent|rsvp|tbd|tba|tbc|eta|eob|cob|ooo|wfh|pto|faq|re|fw|fwd|cc|bcc|ps|pps|nb|dm|im|yes|no|not|now|new|due|end|day|date|time|info|note|id|ref|ext|url|pdf|doc|zip|csv|png|jpg|bst|edt|cst|cdt|mst|mdt|cest|eet|eest|wet|west|aest|aedt|acst|awst|jst|kst|sgt|hkt|nzst|nzdt|pt|et|ct|mt|inr|usd|eur|gbp|aud|cad|jpy|sgd|aed|chf|rs|mr|mrs|ms|dr|prof|phd|md)$/i;
 const SMALL_WORDS = /^(the|a|an|our|your|my|this|that|next|quick|short|first|same|to|for|of|and|or|we|you|i|is|be|will|at|on|in|by|after|before|during|until|till|from|do|can|could|have|had|schedule|set|book|join|attend|hop|get|let|lets|plan|arrange|shall|would|should|any|some|up|us|me|him|her|them|it|go|see|catch)$/i;
 const LINK_WORDS = /^(through|via|by|before|on|at|in|with|to|for|from)$/i;
 const TEAM_RE = /\b(team|support|hr|careers|no-?reply|talent|recruiting|admissions|office|cell|desk)\b/i;
@@ -31,16 +32,17 @@ export function sentencesAt(text, index) {
 const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
 
 function acronym(text) {
-  return (text.match(/\b[A-Z]{2,6}\b/g) || []).find((w) => !NOT_NAMES.test(w)) || "";
+  return (text.match(/\b[A-Z]{2,6}\b/g) || []).find((w) => !NOT_NAMES.test(w) && !SMALL_WORDS.test(w) && !NOT_ACRONYMS.test(w)) || "";
 }
 
 function dueThing(text) {
-  const m = text.match(/\b(submit|send|complete|finish|apply|register|upload|pay|file|book)\b((?:\s+(?:your|the|my|our|a|an))*)\s+([a-z][\w-]*)/i);
+  const m = text.match(/\b(submit|send|complete|finish|apply|register|upload|pay|file|book)\b((?:\s+(?:your|the|my|our|a|an))*)\s+([a-z][\w-]*)(?:\s+([a-z][\w-]*))?/i);
   if (!m) return "";
   const verb = m[1].toLowerCase();
   if (verb === "apply") return "application";
   if (verb === "register") return "registration";
-  return LINK_WORDS.test(m[3]) || SMALL_WORDS.test(m[3]) ? "" : m[3].toLowerCase();
+  const word = /^[A-Z]{2,6}$/.test(m[3]) && m[4] && !LINK_WORDS.test(m[4]) && !SMALL_WORDS.test(m[4]) ? m[4] : m[3];
+  return LINK_WORDS.test(word) || SMALL_WORDS.test(word) ? "" : word.toLowerCase();
 }
 
 const UNIT_WORDS = /^(min|mins|minute|minutes|hour|hours|hr|hrs|day|days|week|weeks)$/i;
@@ -86,7 +88,8 @@ export function eventTitle(text, index, fallback, sender = "") {
   let title;
   if (found.kind === "deadline" || found.kind === "due") {
     const thing = (found.kind === "due" && paymentOf(sentence)) || dueThing(sentence) || dueThing(previous);
-    title = thing || tag ? [tag, thing, found.kind === "due" ? "due" : "deadline"].filter(Boolean).join(" ") : `Deadline: ${fallback}`;
+    const body = thing && tag && thing.toLowerCase() === tag.toLowerCase() ? "" : thing;
+    title = body || tag ? [tag, body, found.kind === "due" ? "due" : "deadline"].filter(Boolean).join(" ") : `Deadline: ${fallback}`;
   } else if (found.kind === "interview" || found.kind === "meeting") {
     title = (namedAs(sentence, found.re) || namedAs(previous, found.re) || found.word).replace(/\bmeet$/i, "meeting").replace(/^talk$/i, "call");
     if (who && !TEAM_RE.test(who) && !GROUP_RE.test(title)) title = `${title} with ${who}`;
@@ -99,7 +102,10 @@ export function eventTitle(text, index, fallback, sender = "") {
     if (who && !TEAM_RE.test(who)) title = `${title} with ${who}`;
   } else {
     const word = where.match(found.re)[0];
-    title = [tag, (namedAs(where, found.re) || word.toLowerCase()) + topicOf(where, word)].filter(Boolean).join(" ");
+    let named = (namedAs(where, found.re) || word.toLowerCase()) + topicOf(where, word);
+    if (tag) named = named.replace(new RegExp(`^${tag}\\s+`, "i"), "");
+    const prefix = tag && !new RegExp(`\\b${tag}\\b`, "i").test(named) ? tag : "";
+    title = [prefix, named].filter(Boolean).join(" ");
   }
 
   return { title: cap(title).slice(0, 120), sentence: (previous && previous.length < 200 ? `${previous} ${sentence}` : sentence).slice(0, 400) };
