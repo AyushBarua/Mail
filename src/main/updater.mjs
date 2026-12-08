@@ -95,16 +95,20 @@ export function startUpdates({
     ready = null;
     send({ version: "" });
   };
+  const finiteNonNeg = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
   const onProgress = (info) => {
     if (stopped || !downloading || !offer) return;
     const rawPercent = Number(info?.percent);
     const percent = Number.isFinite(rawPercent) ? Math.max(0, Math.min(100, Math.round(rawPercent))) : 0;
-    const transferred = Math.max(0, Number(info?.transferred) || 0);
-    const total = Math.max(0, Number(info?.total) || 0);
-    const bytesPerSecond = Math.max(0, Number(info?.bytesPerSecond) || 0);
+    const transferred = finiteNonNeg(info?.transferred);
+    const total = finiteNonNeg(info?.total);
+    const bytesPerSecond = finiteNonNeg(info?.bytesPerSecond);
     const ts = now();
     const prev = progress;
-    if (prev && prev.percent === percent && percent < 100 && ts - lastProgressAt < PROGRESS_THROTTLE_MS) return;
+    if (prev && prev.percent === percent && prev.total === total && percent < 100 && ts - lastProgressAt < PROGRESS_THROTTLE_MS) return;
     lastProgressAt = ts;
     progress = { percent, transferred, total, bytesPerSecond };
     send(progressPayload({ version: offer.version, download: true, downloading: true }, progress));
