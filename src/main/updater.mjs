@@ -1,10 +1,430 @@
+import { EventEmitter } from "node:events";
+import http from "node:http";
+import https from "node:https";
 import { createRequire } from "node:module";
+import { Readable } from "node:stream";
 
 export const FIRST_CHECK_MS = 5 * 1000;
 export const CHECK_EVERY_MS = 15 * 60 * 1000;
 export const WAKE_THROTTLE_MS = 5 * 60 * 1000;
+export const REQUEST_TIMEOUT_MS = 30 * 1000;
 const PROGRESS_THROTTLE_MS = 250;
 const PROBE_TIMEOUT_MS = 10 * 1000;
+const RANGE_RETRY_DELAYS_MS = [300, 1000, 2500];
+const BUFFER_RETRY_DELAYS_MS = [400, 1200, 2500];
+const MAX_BUFFERED_RANGE_BYTES = 4 * 1024 * 1024;
+export const IS_NODE_UPDATER_EXECUTOR = Symbol("nodeUpdaterHttpExecutor");
+const SENSITIVE_HEADERS = new Set([
+  "authorization", "proxyauthorization", "privatetoken", "xapikey",
+  "xauthtoken", "xaccesstoken", "xgitlabtoken", "cookie", "xcsrftoken",
+]);
+
+function normalizeHeaderName(name) {
+  return String(name).toLowerCase().replace(/[-_]/g, "");
+}
+
+function getHeaderCI(headers, target) {
+  if (!headers) return undefined;
+  const want = target.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === want) return Array.isArray(v) ? v[v.length - 1] : v;
+  }
+  return undefined;
+}
+
+function setHeaderCI(headers, name, value) {
+  const want = name.toLowerCase();
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === want) delete headers[k];
+  }
+  headers[name] = value;
+}
+
+function stripSensitiveHeaders(headers) {
+  if (!headers) return;
+  for (const k of Object.keys(headers)) {
+    if (SENSITIVE_HEADERS.has(normalizeHeaderName(k))) delete headers[k];
+  }
+}
+
+function reconstructRequestUrl(opts) {
+  const protocol = opts.protocol || "https:";
+  const pathname = opts.path || "/";
+  if (opts.hostname) {
+    const port = opts.port ? `:${opts.port}` : "";
+    return new URL(`${protocol}//${opts.hostname}${port}${pathname}`);
+  }
+  return new URL(`${protocol}//${opts.host || ""}${pathname}`);
+}
+
+function applyUrlToRequestOptions(url, opts) {
+  opts.protocol = url.protocol;
+  opts.hostname = url.hostname;
+  delete opts.host;
+  if (url.port) opts.port = Number(url.port);
+  else delete opts.port;
+  opts.path = url.pathname + url.search;
+}
+
+function isCrossOriginUrl(fromUrl, toUrl) {
+  if (fromUrl.hostname.toLowerCase() !== toUrl.hostname.toLowerCase()) return true;
+  if (fromUrl.protocol === "http:" && (fromUrl.port === "" || fromUrl.port === "80")
+    && toUrl.protocol === "https:" && (toUrl.port === "" || toUrl.port === "443")) {
+    return false;
+  }
+  return fromUrl.protocol !== toUrl.protocol || fromUrl.port !== toUrl.port;
+}
+
+function isTransientNetworkError(err) {
+  const code = String(err?.code || "").toUpperCase();
+  if (["ECONNRESET", "ETIMEDOUT", "EPIPE", "EAI_AGAIN", "ENOTFOUND", "ECONNABORTED", "UND_ERR_SOCKET"].includes(code)) return true;
+  const status = Number(err?.statusCode);
+  if (status >= 500 && status <= 599) return true;
+  const msg = String(err?.message || "");
+  return /timed out|socket hang up|aborted by the server|truncated|status 50[234]/i.test(msg);
+}
+
+export function createNodeHttpExecutor({
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  rangeRetryDelaysMs = RANGE_RETRY_DELAYS_MS,
+  bufferRetryDelaysMs = BUFFER_RETRY_DELAYS_MS,
+} = {}) {
+  const { HttpExecutor, configureRequestUrl, configureRequestOptions } = createRequire(import.meta.url)("builder-util-runtime");
+
+  class NodeUpdaterHttpExecutor extends HttpExecutor {
+    constructor() {
+      super();
+      this[IS_NODE_UPDATER_EXECUTOR] = true;
+      this.timeoutMs = timeoutMs;
+      this.rangeRetryDelaysMs = rangeRetryDelaysMs;
+      this.bufferRetryDelaysMs = bufferRetryDelaysMs;
+      this.httpAgent = new http.Agent({ keepAlive: true, maxSockets: 4 });
+      this.httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 4 });
+      this._destroyed = false;
+    }
+
+    destroy() {
+      this._destroyed = true;
+      try { this.httpAgent.destroy(); } catch {   }
+      try { this.httpsAgent.destroy(); } catch {   }
+    }
+
+    _openRawRequest(options, callback, { freshSocket = false } = {}) {
+      const reqOpts = { ...options, headers: options?.headers ? { ...options.headers } : {} };
+      delete reqOpts.redirect;
+      delete reqOpts.session;
+      const hostHeaderKey = Object.keys(reqOpts.headers).find((k) => k.toLowerCase() === "host");
+      if (hostHeaderKey) {
+        reqOpts.host = reqOpts.headers[hostHeaderKey];
+        delete reqOpts.headers[hostHeaderKey];
+      }
+      const isHttp = reqOpts.protocol === "http:";
+      if (reqOpts.agent === undefined) {
+        reqOpts.agent = freshSocket ? false : (isHttp ? this.httpAgent : this.httpsAgent);
+      }
+      const mod = isHttp ? http : https;
+      return mod.request(reqOpts, callback);
+    }
+
+    createRequest(options, callback) {
+      const range = getHeaderCI(options?.headers, "range");
+      if (!range) {
+        return this._openRawRequest(options, (response) => {
+          const status = Number(response?.statusCode) || 0;
+          if (status >= 300 && status < 400 && getHeaderCI(response?.headers, "location")) {
+
+            response.resume();
+          }
+          callback(response);
+        });
+      }
+
+      const proxy = new EventEmitter();
+      const maxRedirects = Number(this.maxRedirects) > 0 ? Number(this.maxRedirects) : 10;
+      const retryDelays = this.rangeRetryDelaysMs;
+      let activeReq = null;
+      let retryTimer = null;
+      let aborted = false;
+      let settled = false;
+      let delivered = false;
+      let customTimeoutMs = this.timeoutMs;
+      let timeoutCallback = null;
+
+      const clearRetryTimer = () => {
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      };
+
+      const fail = (err) => {
+        if (aborted || settled) return;
+        settled = true;
+        clearRetryTimer();
+        try { activeReq?.destroy?.(); } catch {   }
+        activeReq = null;
+        if (timeoutCallback && /timed out/i.test(String(err?.message || ""))) {
+          timeoutCallback(err);
+        } else {
+          proxy.emit("error", err);
+        }
+      };
+
+      const startAttempt = (attempt) => {
+        if (aborted || settled) return;
+        const initialOpts = { ...options, headers: options?.headers ? { ...options.headers } : {} };
+
+        const send = (currentOpts, redirectCount) => {
+          if (aborted || settled) return;
+          let redirecting = false;
+          let retrying = false;
+          const tryRetry = (err) => {
+            if (aborted || settled || delivered || retrying) return false;
+            if (attempt >= retryDelays.length || !isTransientNetworkError(err)) return false;
+            retrying = true;
+            try { inner.destroy(); } catch {   }
+            activeReq = null;
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              startAttempt(attempt + 1);
+            }, retryDelays[attempt]);
+            retryTimer?.unref?.();
+            return true;
+          };
+
+          const inner = this._openRawRequest(currentOpts, (response) => {
+            if (aborted || redirecting || retrying || settled) {
+              response.resume();
+              return;
+            }
+            const status = Number(response?.statusCode) || 0;
+            const location = getHeaderCI(response?.headers, "location");
+            if (status >= 300 && status < 400 && location) {
+              redirecting = true;
+              response.resume();
+              if (redirectCount >= maxRedirects) {
+                fail(this.createMaxRedirectError());
+                return;
+              }
+              let prevUrl;
+              let parsedRedirect;
+              try {
+                prevUrl = reconstructRequestUrl(currentOpts);
+                parsedRedirect = new URL(location, prevUrl);
+              } catch (err) {
+                fail(err);
+                return;
+              }
+              const nextHeaders = { ...currentOpts.headers };
+              const crossOrigin = isCrossOriginUrl(prevUrl, parsedRedirect);
+              if (crossOrigin) {
+                stripSensitiveHeaders(nextHeaders);
+                setHeaderCI(nextHeaders, "accept", "*/*");
+              }
+              const nextOpts = { ...currentOpts, headers: nextHeaders };
+              applyUrlToRequestOptions(parsedRedirect, nextOpts);
+
+              applyUrlToRequestOptions(parsedRedirect, options);
+              if (crossOrigin && options.headers) {
+                stripSensitiveHeaders(options.headers);
+                setHeaderCI(options.headers, "accept", "*/*");
+              }
+              send(nextOpts, redirectCount + 1);
+              return;
+            }
+
+            if (status >= 500 && status <= 599) {
+              response.resume();
+              const err = Object.assign(new Error(`HTTP status ${status}`), { statusCode: status });
+              if (tryRetry(err)) return;
+              delivered = true;
+              callback(response);
+              return;
+            }
+
+            if (status === 200) {
+              response.destroy();
+              fail(new Error("Server ignored Range request and returned HTTP 200"));
+              return;
+            }
+
+            const rangeMatch = /^bytes=(\d+)-(\d+)$/.exec(String(getHeaderCI(currentOpts.headers, "range") || "").trim());
+            const expectedBytes = rangeMatch ? (Number(rangeMatch[2]) - Number(rangeMatch[1]) + 1) : 0;
+            if (status === 206 && expectedBytes > 0 && expectedBytes <= MAX_BUFFERED_RANGE_BYTES) {
+
+              const chunks = [];
+              let received = 0;
+              let done = false;
+              const onChunkFailure = (err) => {
+                if (done || aborted || redirecting || retrying || settled) return;
+                done = true;
+                if (tryRetry(err)) return;
+                fail(err);
+              };
+              response.on("data", (chunk) => {
+                if (done || aborted || retrying || settled) return;
+                received += chunk.length;
+                if (received > expectedBytes) {
+                  response.destroy();
+                  onChunkFailure(new Error(`Range chunk exceeded expected ${expectedBytes} bytes`));
+                  return;
+                }
+                chunks.push(chunk);
+              });
+              response.on("error", onChunkFailure);
+              response.on("aborted", () => onChunkFailure(new Error("Range chunk aborted by the server")));
+              response.on("end", () => {
+                if (done || aborted || redirecting || retrying || settled) return;
+                done = true;
+                if (!response.complete || received !== expectedBytes) {
+                  onChunkFailure(new Error(`Range chunk truncated (${received}/${expectedBytes} bytes)`));
+                  return;
+                }
+                const stream = Readable.from([Buffer.concat(chunks, received)]);
+                stream.statusCode = response.statusCode;
+                stream.statusMessage = response.statusMessage;
+                stream.headers = { ...response.headers };
+                stream.complete = true;
+                delivered = true;
+                callback(stream);
+              });
+              return;
+            }
+
+            delivered = true;
+            callback(response);
+          }, { freshSocket: attempt > 0 });
+
+          inner.setTimeout(customTimeoutMs, () => {
+            if (aborted || redirecting || retrying || settled) return;
+            const err = new Error("Request timed out");
+            if (tryRetry(err)) return;
+            fail(err);
+          });
+          inner.on("error", (err) => {
+            if (aborted || redirecting || retrying || settled) return;
+            if (tryRetry(err)) return;
+            fail(err);
+          });
+          inner.on("aborted", () => {
+            if (aborted || redirecting || retrying || settled) return;
+            const err = new Error("Request has been aborted by the server");
+            if (tryRetry(err)) return;
+            fail(err);
+          });
+
+          activeReq = inner;
+          inner.end();
+        };
+
+        send(initialOpts, 0);
+      };
+
+      proxy.setTimeout = (ms, cb) => {
+        if (Number(ms) > 0) customTimeoutMs = Math.min(Number(ms), this.timeoutMs);
+        if (typeof cb === "function") timeoutCallback = cb;
+        return proxy;
+      };
+      proxy.abort = () => {
+        aborted = true;
+        clearRetryTimer();
+        try { activeReq?.destroy?.(); } catch {   }
+        activeReq = null;
+      };
+      proxy.destroy = proxy.abort;
+      proxy.followRedirect = () => {};
+      proxy.end = () => {
+        if (!aborted) startAttempt(0);
+      };
+      return proxy;
+    }
+
+    addTimeOutHandler(request, callback, timeout) {
+      const ms = Number(timeout) > 0 ? Math.min(Number(timeout), this.timeoutMs) : this.timeoutMs;
+      let fired = false;
+      const onTimeout = () => {
+        if (fired) return;
+        fired = true;
+        callback(new Error("Request timed out"));
+        try {
+          if (typeof request.destroy === "function") request.destroy();
+          else request.abort?.();
+        } catch {   }
+      };
+      if (typeof request.setTimeout === "function") {
+        request.setTimeout(ms, onTimeout);
+      } else {
+        super.addTimeOutHandler(request, callback, ms);
+      }
+    }
+
+    async downloadToBuffer(url, options) {
+      const delays = this.bufferRetryDelaysMs;
+      let lastErr;
+      for (let attempt = 0; attempt <= delays.length; attempt++) {
+        if (options?.cancellationToken?.cancelled) {
+          throw new Error("Download cancelled");
+        }
+        try {
+          const clonedOptions = {
+            ...options,
+            headers: options?.headers ? { ...options.headers } : undefined,
+          };
+          return await super.downloadToBuffer(url, clonedOptions);
+        } catch (err) {
+          lastErr = err;
+          if (options?.cancellationToken?.cancelled || attempt >= delays.length || !isTransientNetworkError(err)) {
+            throw err;
+          }
+          await new Promise((r) => {
+            const t = setTimeout(r, delays[attempt]);
+            t?.unref?.();
+          });
+        }
+      }
+      throw lastErr;
+    }
+
+    async download(url, destination, options) {
+      return await options.cancellationToken.createPromise((resolve, reject, onCancel) => {
+        const requestOptions = {
+          headers: options.headers ? { ...options.headers } : undefined,
+          redirect: "manual",
+          timeout: this.timeoutMs,
+        };
+        configureRequestUrl(url, requestOptions);
+        configureRequestOptions(requestOptions);
+        this.doDownload(requestOptions, {
+          destination,
+          options,
+          onCancel,
+          callback: (error) => {
+            if (error == null) resolve(destination);
+            else reject(error);
+          },
+          responseHandler: null,
+        }, 0);
+      });
+    }
+  }
+
+  return new NodeUpdaterHttpExecutor();
+}
+
+export function installReliableHttpExecutor(updater, opts) {
+  if (!updater || typeof updater !== "object" || !updater.httpExecutor) return null;
+  let executor = updater.httpExecutor;
+  if (!executor[IS_NODE_UPDATER_EXECUTOR] || executor._destroyed) {
+    executor = createNodeHttpExecutor(opts);
+    updater.httpExecutor = executor;
+  }
+  if (updater.clientPromise && typeof updater.clientPromise.then === "function") {
+    updater.clientPromise = updater.clientPromise.then((provider) => {
+      if (provider && provider.executor !== executor) {
+        provider.executor = executor;
+      }
+      return provider;
+    });
+  }
+  return executor;
+}
 
 export function createGithubEtagProbe({ owner, repo, token = "", prerelease = false, fetchFn = globalThis.fetch }) {
   let etag = "";
@@ -54,6 +474,7 @@ export function startUpdates({
     };
   }
   const u = updater || createRequire(import.meta.url)("electron-updater").autoUpdater;
+  installReliableHttpExecutor(u);
   let ready = null;
   let offer = null;
   let downloading = false;
