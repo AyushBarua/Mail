@@ -31,22 +31,53 @@ const el = (tag, cls, text) => {
   return n;
 };
 
+let mentionListSeq = 0;
+
 export function attachMentions(area, host, opts) {
+  const listId = `mention-list-${++mentionListSeq}`;
   const list = el("div", "suggest mention-list");
+  list.id = listId;
   list.setAttribute("role", "listbox");
   list.setAttribute("aria-label", "Add to Cc");
   list.hidden = true;
   host.append(list);
+  area.setAttribute("role", "combobox");
+  area.setAttribute("aria-multiline", "true");
+  area.setAttribute("aria-autocomplete", "list");
+  area.setAttribute("aria-haspopup", "listbox");
+  area.setAttribute("aria-controls", listId);
+  area.setAttribute("aria-expanded", "false");
   let shown = [], at = -1, word = null;
 
-  function close() { list.hidden = true; shown = []; word = null; }
+  function syncActive() {
+    const kids = [...list.children];
+    kids.forEach((b, i) => {
+      const selected = i === at;
+      b.classList.toggle("on", selected);
+      b.setAttribute("aria-selected", String(selected));
+    });
+    const open = !list.hidden && kids.length > 0;
+    area.setAttribute("aria-expanded", String(open));
+    if (open && at >= 0 && kids[at]?.id) area.setAttribute("aria-activedescendant", kids[at].id);
+    else area.removeAttribute("aria-activedescendant");
+  }
+  function close() {
+    list.hidden = true;
+    shown = [];
+    at = -1;
+    word = null;
+    area.setAttribute("aria-expanded", "false");
+    area.removeAttribute("aria-activedescendant");
+  }
   function draw() {
     word = mentionAt(area.value, area.selectionStart);
     shown = word ? mentionChoices(opts.getPeople(), word.query, opts.already(), opts.own) : [];
     at = shown.length ? 0 : -1;
     list.replaceChildren(...shown.map((p, i) => {
       const row = el("div", `suggest-item mention-item${i === at ? " on" : ""}`);
+      row.id = `${listId}-opt-${i}`;
       row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(i === at));
       const who = el("span", "mention-who");
       who.append(el("span", "who", p.name || p.address));
       if (p.name) who.append(el("span", "addr", p.address));
@@ -60,8 +91,9 @@ export function attachMentions(area, host, opts) {
       return row;
     }));
     list.hidden = !shown.length;
+    syncActive();
   }
-  function mark() { [...list.children].forEach((b, i) => b.classList.toggle("on", i === at)); }
+  function mark() { syncActive(); }
   function pick(i, hidden) {
     const p = shown[i];
     const current = mentionAt(area.value, area.selectionStart);

@@ -318,7 +318,7 @@ function threadCard(t) {
 
   const newText = t.unread ? `${t.unread} new` : "";
   const spoken = [newText, name, t.subject || "no subject", shortDate(t.latest), hasFile ? "has a file" : ""].filter(Boolean).join(", ");
-  return h("button", { class: `thread${t.unread ? " unread" : ""}${t.id === v.selected ? " on" : ""}`, "data-id": t.id, "aria-label": spoken, "aria-current": t.id === v.selected ? "true" : null, onclick: () => openOrEdit(t.id), oncontextmenu: (e) => threadMenu(e, t.id) },
+  return h("button", { type: "button", class: `thread${t.unread ? " unread" : ""}${t.id === v.selected ? " on" : ""}`, "data-id": t.id, "aria-label": spoken, "aria-current": t.id === v.selected ? "true" : null, onclick: () => openOrEdit(t.id), oncontextmenu: (e) => threadMenu(e, t.id) },
     h("div", { class: "card-top" },
       h("span", { class: `badge tone${badgeTone(person?.address || name)}`, "aria-hidden": "true" }, initials(person ? personName(person, own()) : name)),
       h("div", { class: "card-who" },
@@ -330,8 +330,7 @@ function threadCard(t) {
       newText ? h("span", { class: "chip new" }, newText) : null,
 
       v.folder.special === "\\Inbox" && byMe(t.messages[t.messages.length - 1]) ? h("span", { class: "chip mine" }, "Awaiting reply") : null,
-      hasFile ? h("span", { class: "chip file" }, icon("clip"), "File") : null,
-      codeChip(t, { byMe, folderPath: v.folder.path, accountId: v.account.id })),
+      hasFile ? h("span", { class: "chip file" }, icon("clip"), "File") : null),
     t.why ? whyRow(t.why) : null);
 }
 
@@ -350,7 +349,10 @@ function drawList() {
       if (first && i < STAGGER_CARDS) { card.classList.add("appear"); card.style.setProperty("--i", String(i)); }
       else if (!first && !v.shownIds.has(t.id)) card.classList.add("arrive");
 
-      return h("div", { class: `thread-wrap${t.id === v.selected ? " on" : ""}`, "data-id": t.id }, card, t.id === v.selected ? cardActions(t) : null);
+      return h("div", { class: `thread-wrap${t.id === v.selected ? " on" : ""}`, "data-id": t.id },
+        card,
+        codeChip(t, { byMe, folderPath: v.folder.path, accountId: v.account.id }),
+        t.id === v.selected ? cardActions(t) : null);
     }));
   }
   v.shownIds = new Set(v.threads.map((t) => t.id));
@@ -620,15 +622,19 @@ function threadActions(t) {
 }
 
 let openMenu = null;
+let menuOpener = null;
 
-function closeMenu() {
+function closeMenu({ restoreFocus = false } = {}) {
+  const opener = menuOpener;
   openMenu?.remove();
   openMenu = null;
+  menuOpener = null;
+  if (restoreFocus && opener?.isConnected && typeof opener.focus === "function") opener.focus();
 }
 for (const ev of ["mousedown", "blur", "resize", "hashchange"]) {
   window.addEventListener(ev, (e) => { if (!(ev === "mousedown" && openMenu?.contains(e.target))) closeMenu(); });
 }
-window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+window.addEventListener("keydown", (e) => { if (e.key === "Escape" && openMenu) { e.preventDefault(); closeMenu({ restoreFocus: true }); } });
 document.addEventListener("scroll", (e) => {
   if (openMenu && (e.target === view?.listBox || e.target?.contains?.(openMenu))) closeMenu();
 }, true);
@@ -652,20 +658,36 @@ function threadMenu(e, id) {
   closeMenu();
   const t = view.threads.find((x) => x.id === id);
   if (!t) return;
-  const item = (a) => h("button", { class: a.cls === "danger" ? "danger" : null, onclick: () => { closeMenu(); a.fn(); } }, a.label);
+  const opener = (e.currentTarget instanceof HTMLElement ? e.currentTarget : null) || cardFor(view, id) || document.activeElement;
+  const item = (a) => h("button", { type: "button", role: "menuitem", class: a.cls === "danger" ? "danger" : null, onclick: () => { closeMenu({ restoreFocus: true }); a.fn(); } }, a.label);
   const actions = threadActions(t);
-  const menu = h("div", { class: "menu", role: "menu" },
+  const menu = h("div", { class: "menu", role: "menu", "aria-label": "Conversation actions", tabindex: "-1" },
     item({ label: "Open", fn: () => openOrEdit(id) }),
-    h("div", { class: "gap" }),
+    h("div", { class: "gap", role: "separator" }),
     ...actions.slice(0, 3).map(item),
-    h("div", { class: "gap" }),
+    h("div", { class: "gap", role: "separator" }),
     ...actions.slice(3).map(item),
     ...sortItems(t).map(item));
+  const items = [...menu.querySelectorAll('[role="menuitem"]')];
+  menu.addEventListener("keydown", (ke) => {
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement);
+    if (ke.key === "ArrowDown") { ke.preventDefault(); items[at < 0 ? 0 : (at + 1) % items.length].focus(); }
+    else if (ke.key === "ArrowUp") { ke.preventDefault(); items[at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length].focus(); }
+    else if (ke.key === "Home") { ke.preventDefault(); items[0].focus(); }
+    else if (ke.key === "End") { ke.preventDefault(); items[items.length - 1].focus(); }
+    else if (ke.key === "Escape" || ke.key === "Tab") { ke.preventDefault(); ke.stopPropagation(); closeMenu({ restoreFocus: true }); }
+  });
   document.body.append(menu);
   const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(e.clientX, window.innerWidth - r.width - 8)}px`;
-  menu.style.top = `${Math.min(e.clientY, window.innerHeight - r.height - 8)}px`;
+  const anchor = e.clientX === 0 && e.clientY === 0 && opener?.getBoundingClientRect ? opener.getBoundingClientRect() : null;
+  const rawX = anchor ? anchor.left + 16 : e.clientX;
+  const rawY = anchor ? anchor.bottom - 8 : e.clientY;
+  menu.style.left = `${Math.max(8, Math.min(rawX, window.innerWidth - r.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(rawY, window.innerHeight - r.height - 8))}px`;
   openMenu = menu;
+  menuOpener = opener;
+  items[0]?.focus();
 }
 
 function forwardMail(v, m) {
@@ -743,7 +765,7 @@ function moveThread(t, uids, target, send = api.move) {
     drawList();
   };
   const card = cardFor(v, t.id);
-  card?.parentElement?.querySelector(".thread-actions")?.remove();
+  card?.parentElement?.querySelectorAll(".thread-actions, .chip.code").forEach((el) => el.remove());
   if (card && !REDUCED_MOTION.matches) {
     card.style.height = `${card.offsetHeight}px`;
     card.getBoundingClientRect();

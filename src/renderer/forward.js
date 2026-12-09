@@ -60,8 +60,16 @@ export function openForward({ account, message, people }) {
     list.querySelector(".fwd-person")?.click();
   });
 
-  function close() { dialog.close(); dialog.remove(); if (opener?.isConnected) opener.focus(); }
+  let closed = false;
+  function close({ restoreFocus = true } = {}) {
+    if (closed) return;
+    closed = true;
+    if (dialog.open) dialog.close();
+    dialog.remove();
+    if (restoreFocus && opener?.isConnected && typeof opener.focus === "function") opener.focus();
+  }
   dialog.addEventListener("cancel", (e) => { e.preventDefault(); if (!going) close(); });
+  dialog.addEventListener("close", () => { if (!closed) close(); });
 
   const draftFor = (address) => {
     const d = forwardDraft(account, msg);
@@ -73,7 +81,7 @@ export function openForward({ account, message, people }) {
     if (!msg) return;
     if (hasDraft() && !confirm("You have a mail you have not sent. Replace it with this one?")) return;
     setDraft({ ...draftFor([...chosen.keys()].join(", ")) });
-    close();
+    close({ restoreFocus: false });
     location.hash = "#compose";
   }
 

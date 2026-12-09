@@ -83,6 +83,7 @@ export function startUpdates({
     const version = String(info?.version || "");
     if (manual) {
       if (!ready || ready.version !== version) {
+        if (downloading && offer?.version === version) return;
         downloading = false;
         progress = null;
         offer = { version, download: true };
@@ -136,7 +137,10 @@ export function startUpdates({
   u.on("error", onError);
 
   const failed = (what) => (err) => log(`update ${what} failed: ${err?.message || err}`);
-  const statusOf = () => (ready ? { status: "ready", version: ready.version } : offer ? { status: "available", version: offer.version } : { status: "up-to-date" });
+  const hasNewerOffer = () => Boolean(offer && (!ready || offer.version !== ready.version));
+  const statusOf = () => (hasNewerOffer()
+    ? { status: downloading ? "downloading" : "available", version: offer.version }
+    : ready ? { status: "ready", version: ready.version } : { status: "up-to-date" });
   const runCheck = ({ force = false } = {}) => {
     if (stopped) return Promise.resolve({ status: "disabled" });
     if (checking) return checking;
@@ -173,7 +177,9 @@ export function startUpdates({
   repeatTimer?.unref?.();
 
   return {
-    state: () => ready || (offer ? (downloading ? progressPayload({ ...offer, downloading: true }, progress) : offer) : null),
+    state: () => (hasNewerOffer()
+      ? (downloading ? progressPayload({ ...offer, downloading: true }, progress) : offer)
+      : ready || null),
     check: () => runCheck({ force: true }),
     nudge() {
       if (stopped || downloading || checking) return false;

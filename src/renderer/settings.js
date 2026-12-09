@@ -64,17 +64,31 @@ function picturesSection() {
 }
 
 function updatesSection(ctx) {
-  const status = h("p", { class: "meta", role: "status" }, ctx.version ? `Installed version: Mail ${ctx.version}.` : "Checking version...");
+  const defaultText = ctx.version ? `Installed version: Mail ${ctx.version}.` : "Checking version...";
+  const status = h("p", { class: "meta", role: "status" }, defaultText);
+  let checked = false;
+  const showStatus = (r) => {
+    if (r.status === "ready") status.textContent = `Mail ${r.version} is downloaded and ready to install.`;
+    else if (r.status === "downloading") status.textContent = `Downloading Mail ${r.version}...`;
+    else if (r.status === "available") status.textContent = `Version ${r.version} is available — use the update bar to download it.`;
+    else if (r.status === "up-to-date") status.textContent = `You are up to date (Mail ${ctx.version || "latest"}).`;
+    else if (r.status === "disabled") status.textContent = "Automatic updates are off in this session.";
+    else status.textContent = r.error || "Could not check for updates.";
+  };
+  api.updateState?.().then((st) => {
+    if (!status.isConnected || checked || !st?.version) return;
+    if (st.download && st.downloading) showStatus({ status: "downloading", version: st.version });
+    else if (st.download) status.textContent = st.error
+      ? `Could not download version ${st.version} — use the update bar to try again.`
+      : `Version ${st.version} is available — use the update bar to download it.`;
+    else showStatus({ status: "ready", version: st.version });
+  }, () => {});
   const checkBtn = h("button", { type: "button", onclick: async () => {
+    checked = true;
     checkBtn.disabled = true;
     status.textContent = "Checking for updates...";
     try {
-      const r = await api.checkUpdates();
-      if (r.status === "ready") status.textContent = `Mail ${r.version} is downloaded and ready to install.`;
-      else if (r.status === "available") status.textContent = `Version ${r.version} is available — use the update bar to download it.`;
-      else if (r.status === "up-to-date") status.textContent = `You are up to date (Mail ${ctx.version || "latest"}).`;
-      else if (r.status === "disabled") status.textContent = "Automatic updates are off in this session.";
-      else status.textContent = r.error || "Could not check for updates.";
+      showStatus(await api.checkUpdates());
     } catch (e) {
       status.textContent = e.message || "Could not check for updates.";
     } finally {

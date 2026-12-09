@@ -26,6 +26,44 @@ function readLocal() {
 let draft = readLocal();
 const sendState = new WeakMap();
 let activeComposeRoot = null;
+let suggestSeq = 0;
+
+function wireSuggestAria(el, label) {
+  const listId = `compose-suggest-${++suggestSeq}`;
+  el.setAttribute("role", "combobox");
+  el.setAttribute("aria-haspopup", "listbox");
+  el.setAttribute("aria-autocomplete", "list");
+  el.setAttribute("aria-expanded", "false");
+  const sync = () => {
+    const list = el.nextElementSibling?.classList.contains("suggest") ? el.nextElementSibling : null;
+    if (!list) {
+      el.setAttribute("aria-expanded", "false");
+      el.removeAttribute("aria-activedescendant");
+      return;
+    }
+    if (!list.id) list.id = listId;
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", label);
+    el.setAttribute("aria-controls", list.id);
+    const opts = [...list.children];
+    const open = !list.hidden && opts.length > 0;
+    el.setAttribute("aria-expanded", String(open));
+    let activeId = "";
+    opts.forEach((opt, i) => {
+      opt.id = `${list.id}-opt-${i}`;
+      opt.setAttribute("role", "option");
+      const sel = open && opt.classList.contains("on");
+      opt.setAttribute("aria-selected", String(sel));
+      if (sel) activeId = opt.id;
+    });
+    if (activeId) el.setAttribute("aria-activedescendant", activeId);
+    else el.removeAttribute("aria-activedescendant");
+  };
+  el.addEventListener("input", sync);
+  el.addEventListener("keydown", sync);
+  el.addEventListener("blur", sync);
+  return sync;
+}
 
 export function setDraft(d) { draft = { ...empty(d.account), ...d }; keepLocal(draft); }
 export const hasDraft = () => hasWriting(draft);
@@ -111,13 +149,17 @@ export function composePage(ctx, { dirtyStart = false } = {}) {
   const accountSelect = h("select", { onchange: (e) => moveAccount(e.target.value) },
     ...ctx.accounts.map((a) => h("option", { value: a.id, selected: a.id === d.account }, `${a.name} <${a.email}>`)));
   const titleRow = field("Headline (a / starts a new line)", input("title", { placeholder: "Junior Level / Designer / application" }));
-  const formatButtons = h("div", { class: "seg" },
-    h("button", { type: "button", "data-f": "letter", onclick: () => setFormat("letter") }, "Letter"),
-    h("button", { type: "button", "data-f": "poster", onclick: () => setFormat("poster") }, "Poster"));
+  const formatButtons = h("div", { class: "seg", role: "group", "aria-label": "Format" },
+    h("button", { type: "button", "data-f": "letter", "aria-pressed": "false", onclick: () => setFormat("letter") }, "Letter"),
+    h("button", { type: "button", "data-f": "poster", "aria-pressed": "false", onclick: () => setFormat("poster") }, "Poster"));
   function setFormat(f) {
     d.format = f;
     titleRow.hidden = f !== "poster";
-    for (const b of formatButtons.querySelectorAll("button")) b.classList.toggle("on", b.dataset.f === f);
+    for (const b of formatButtons.querySelectorAll("button")) {
+      const on = b.dataset.f === f;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
     changed();
   }
   const templateSelect = h("select", { class: "template-pick", onchange: (e) => useTemplate(e.target.value) },
@@ -132,8 +174,10 @@ export function composePage(ctx, { dirtyStart = false } = {}) {
   const loadPeople = () => api.people(d.account).then((p) => { people = p; }, () => { people = []; });
   loadPeople();
   const own = () => ctx.accounts.find((a) => a.id === d.account)?.email || "";
-  for (const [key, el] of [["to", toInput], ["cc", ccInput], ["bcc", bccInput]]) {
-    attachSuggestions(el, () => people, own, (value) => { d[key] = value; changed(); });
+  for (const [key, el, label] of [["to", toInput, "To suggestions"], ["cc", ccInput, "Cc suggestions"], ["bcc", bccInput, "Bcc suggestions"]]) {
+    let syncAria = () => {};
+    attachSuggestions(el, () => people, own, (value) => { d[key] = value; changed(); syncAria(); });
+    syncAria = wireSuggestAria(el, label);
   }
   copies.hidden = !(d.cc || d.bcc);
   const body = input("body", { multiline: true, rows: 14, spellcheck: "true", placeholder: "Write here. A blank line starts a new paragraph." });
@@ -296,7 +340,12 @@ export function composePage(ctx, { dirtyStart = false } = {}) {
 
   function size(e, which) {
     frameBox.className = `previewbox ${which}`;
-    for (const b of e.target.parentElement.children) b.classList.toggle("on", b === e.target);
+    const btn = e.currentTarget || e.target;
+    for (const b of btn.parentElement.querySelectorAll("button")) {
+      const on = b === btn;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
   }
 
   const composeRoot = h("div", { class: "compose" },
@@ -339,9 +388,9 @@ export function composePage(ctx, { dirtyStart = false } = {}) {
       status),
     h("section", { class: "compose-preview" },
       h("div", { class: "list-head" }, h("h2", {}, "Preview"),
-        h("div", { class: "seg" },
-          h("button", { type: "button", class: "on", onclick: (e) => size(e, "computer") }, "Computer"),
-          h("button", { type: "button", onclick: (e) => size(e, "phone") }, "Phone"))),
+        h("div", { class: "seg", role: "group", "aria-label": "Preview size" },
+          h("button", { type: "button", class: "on", "aria-pressed": "true", onclick: (e) => size(e, "computer") }, "Computer"),
+          h("button", { type: "button", "aria-pressed": "false", onclick: (e) => size(e, "phone") }, "Phone"))),
       previewNote,
       frameBox));
 

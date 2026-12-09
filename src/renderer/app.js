@@ -131,8 +131,12 @@ function openAccountMenu() {
 
   document.body.append(accountMenu);
   const r = switchButton.getBoundingClientRect();
-  accountMenu.style.left = `${r.left}px`;
-  accountMenu.style.top = `${r.bottom + 6}px`;
+  const m = accountMenu.getBoundingClientRect();
+  const pad = 8;
+  const left = Math.max(pad, Math.min(r.left, window.innerWidth - m.width - pad));
+  const top = Math.max(pad, Math.min(r.bottom + 6, window.innerHeight - m.height - pad));
+  accountMenu.style.left = `${left}px`;
+  accountMenu.style.top = `${top}px`;
   switchButton.setAttribute("aria-expanded", "true");
   accountMenu.querySelector("button")?.focus();
 }
@@ -165,6 +169,7 @@ function mailRoute(accountId, enc) {
 const FLUSH = new Set(["mail", "compose", "kit", "inbox", ""]);
 
 function route() {
+  const fromSide = Boolean(document.activeElement?.closest?.(".side"));
   const [page, a, b] = location.hash.replace(/^#/, "").split("/");
   leaveMail();
   let content;
@@ -180,9 +185,11 @@ function route() {
 
   document.body.classList.toggle("joined", content.classList.contains("mailview"));
 
-  document.body.classList.toggle("signing-in", content.classList.contains("sign-in-page"));  main.replaceChildren(content);
+  document.body.classList.toggle("signing-in", content.classList.contains("sign-in-page"));
+  main.replaceChildren(content);
   main.scrollTop = 0;
   drawSide();
+  if (fromSide) main.focus({ preventScroll: true });
 }
 
 window.addEventListener("hashchange", route);

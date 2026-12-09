@@ -73,7 +73,7 @@ export function mountWindowTab(actions) {
   const root = document.createElement("div");
   root.className = "window-tab";
   root.style.cssText = `position:fixed;top:0;right:${WINDOW_TAB_X - FLARE}px;width:${TOTAL_WIDTH}px;height:${TOTAL_HEIGHT}px;z-index:1000;-webkit-app-region:no-drag;`;
-  const svg = el("svg", { width: TOTAL_WIDTH, height: TOTAL_HEIGHT, viewBox: `0 0 ${TOTAL_WIDTH} ${TOTAL_HEIGHT}` });
+  const svg = el("svg", { width: TOTAL_WIDTH, height: TOTAL_HEIGHT, viewBox: `0 0 ${TOTAL_WIDTH} ${TOTAL_HEIGHT}`, "aria-hidden": "true" });
   svg.style.cssText = "position:absolute;inset:0;overflow:visible;pointer-events:none;";
   const shadows = SHADOWS.map(([dy, a]) => el("path", { fill: `rgba(60,40,20,${(a / 255).toFixed(3)})`, transform: `translate(0 ${dy})` }));
   const body = el("path", { fill: TAB_COLOUR });
@@ -89,7 +89,7 @@ export function mountWindowTab(actions) {
     b.className = `wt-btn wt-${kind}`;
     b.title = label;
     b.setAttribute("aria-label", label);
-    const s = el("svg", { width: BUTTON_SIZE, height: BUTTON_SIZE, viewBox: `0 0 ${BUTTON_SIZE} ${BUTTON_SIZE}` });
+    const s = el("svg", { width: BUTTON_SIZE, height: BUTTON_SIZE, viewBox: `0 0 ${BUTTON_SIZE} ${BUTTON_SIZE}`, "aria-hidden": "true" });
     s.append(glyph(kind, false));
     b.append(s);
     b.addEventListener("click", fn);

@@ -15,6 +15,18 @@ const PREVIEW_DELAY_MS = 350;
 const REPLY_MAX_PX = 260;
 const LINK_RE = /\bhttps?:\/\/[^\s<>"'()]+[^\s<>"'().,;:!?]/g;
 
+function replyIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of Object.entries({ class: "ic", viewBox: "0 0 24 24", "aria-hidden": "true", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round" })) svg.setAttribute(k, v);
+  for (const d of ["M10 6l-6 6 6 6", "M4 12h10a6 6 0 0 1 6 6v1"]) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.append(p);
+  }
+  return svg;
+}
+
 const isMine = (from, own) => {
   const me = String(own || "").toLowerCase();
   return Boolean(me && Array.isArray(from) && from.length > 0 && from.every((p) => String(p?.address || "").toLowerCase() === me));
@@ -33,6 +45,7 @@ export function chatRow(m, ctx) {
       m.path !== ctx.folderPath && !mine ? h("span", { class: "tag" }, `In ${m.path}`) : null),
 
     h("div", { class: "chat-body" }, content,
+      !mine && ctx.onReply ? h("button", { type: "button", class: "reply-button", title: "Reply", "aria-label": "Reply to this mail", onclick: () => ctx.onReply(m, true) }, replyIcon()) : null,
       ctx.onForward ? h("button", { type: "button", class: "forward-button", title: "Forward", "aria-label": "Forward this mail", onclick: () => ctx.onForward(m) }, icon("forward")) : null));
 
   let single = null;
@@ -389,9 +402,17 @@ export function replyBox(ctx) {
   const sendButton = h("button", { class: "send-round", type: "button", disabled: true, title: "Send (Ctrl+Enter)", "aria-label": "Send", onclick: () => send() }, icon("send"));
   const previewButton = h("button", { class: "tool-round", type: "button", disabled: true, title: "Preview", "aria-label": "Preview", "aria-pressed": "false", onclick: () => togglePreview() }, icon("eye"));
   const allSwitch = h("div", { class: "seg", role: "group", "aria-label": "Reply to" },
-    h("button", { type: "button", class: "on", onclick: (e) => pick(e, false) }, "Reply"),
-    h("button", { type: "button", onclick: (e) => pick(e, true) }, "Reply all"));
+    h("button", { type: "button", class: "on", "aria-pressed": "true", onclick: (e) => pick(e, false) }, "Reply"),
+    h("button", { type: "button", "aria-pressed": "false", onclick: (e) => pick(e, true) }, "Reply all"));
   const head = h("div", { class: "reply-head" }, allSwitch, toLine);
+
+  function syncAllSwitch() {
+    for (const [i, b] of [...allSwitch.querySelectorAll("button")].entries()) {
+      const on = i === (all ? 1 : 0);
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+  }
 
   let copyId = "";
   const fmt = formatAddress;
@@ -415,9 +436,9 @@ export function replyBox(ctx) {
     const d = draft();
     toLine.textContent = `To ${[d.to, d.cc].filter(Boolean).join(", ") || "(nobody)"}`;
   }
-  function pick(e, value) {
+  function pick(_e, value) {
     all = value;
-    for (const b of allSwitch.querySelectorAll("button")) b.classList.toggle("on", b === e.currentTarget);
+    syncAllSwitch();
     showTo();
     if (!previewBox.hidden) refreshPreview();
   }
@@ -525,7 +546,7 @@ export function replyBox(ctx) {
     subjectInput.value = was.subject;
     quote.hidden = was.quoteHidden;
     quote.replaceChildren(...was.quoted);
-    for (const [i, b] of [...allSwitch.querySelectorAll("button")].entries()) b.classList.toggle("on", i === (all ? 1 : 0));
+    syncAllSwitch();
     showTo();
   }
 
@@ -620,7 +641,7 @@ export function replyBox(ctx) {
     replying = false;
     msg = null;
     all = false;
-    for (const [i, b] of [...allSwitch.querySelectorAll("button")].entries()) b.classList.toggle("on", i === 0);
+    syncAllSwitch();
     copyId = "";
     quote.hidden = true;
     status.replaceChildren();
@@ -681,7 +702,7 @@ export function replyBox(ctx) {
     useTarget(m);
     if ((suggestFor?.uid !== m.uid || suggestFor?.path !== m.path) && !isMine(m.from, ctx.account.email)) box.suggestFor(m);
     all = toAll;
-    for (const [i, b] of [...allSwitch.querySelectorAll("button")].entries()) b.classList.toggle("on", i === (toAll ? 1 : 0));
+    syncAllSwitch();
     showTo();
     area.focus();
   };

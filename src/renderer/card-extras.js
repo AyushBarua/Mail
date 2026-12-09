@@ -19,24 +19,48 @@ export function whyRow({ label, text, terms }) {
 const CODE_SUBJECT_RE = /\b(otp|one[- ]time|passcode|verif(y|ication)|security code|login code|sign[- ]?in code|confirmation code|auth(entication)? code|your code|code)\b/i;
 const codes = new Map();
 
+let announcer = null;
+function announce(text) {
+  if (typeof document === "undefined" || !document.body) return;
+  if (!announcer || !announcer.isConnected) {
+    announcer = h("div", { class: "sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+    document.body.append(announcer);
+  }
+  announcer.textContent = "";
+  requestAnimationFrame(() => { if (announcer) announcer.textContent = text; });
+}
+
 export function codeChip(t, { byMe, folderPath, accountId }) {
   const latest = [...t.messages].reverse().find((m) => !byMe(m) && m.path === folderPath);
   if (!latest || !CODE_SUBJECT_RE.test(latest.subject || t.subject || "")) return null;
   const key = `${accountId}|${latest.path}|${latest.uid}`;
-  const chip = h("span", { class: "chip code", role: "button", tabindex: "0", hidden: true, title: "Copy the code" });
+  const chip = h("button", { type: "button", class: "chip code", hidden: true, title: "Copy the code" });
+  let resetTimer = null;
   const show = (code) => {
     if (!code) return;
+    const idleLabel = `Copy verification code ${code}`;
     chip.textContent = `Copy ${code}`;
+    chip.setAttribute("aria-label", idleLabel);
     chip.hidden = false;
-    const copy = async (e) => {
+    chip.onclick = async (e) => {
       e.stopPropagation();
       e.preventDefault();
-      try { await navigator.clipboard.writeText(code); chip.textContent = "Copied"; }
-      catch { chip.textContent = "Could not copy"; }
-      setTimeout(() => { chip.textContent = `Copy ${code}`; }, 1500);
+      clearTimeout(resetTimer);
+      try {
+        await navigator.clipboard.writeText(code);
+        chip.textContent = "Copied";
+        chip.setAttribute("aria-label", "Code copied");
+        announce(`Copied code ${code}`);
+      } catch {
+        chip.textContent = "Could not copy";
+        chip.setAttribute("aria-label", "Could not copy code");
+        announce("Could not copy code");
+      }
+      resetTimer = setTimeout(() => {
+        chip.textContent = `Copy ${code}`;
+        chip.setAttribute("aria-label", idleLabel);
+      }, 1500);
     };
-    chip.onclick = copy;
-    chip.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") copy(e); };
   };
   if (codes.has(key)) show(codes.get(key));
   else {
