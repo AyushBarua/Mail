@@ -163,7 +163,19 @@ function mailRoute(accountId, enc) {
   const list = ctx.folders[account.id];
   const path = enc ? decodeURIComponent(enc) : "INBOX";
   const folder = (Array.isArray(list) && list.find((f) => f.path === path)) || { path, name: path === "INBOX" ? "Inbox" : path, special: path === "INBOX" ? "\\Inbox" : "" };
-  return mailPage({ account, folder, onChange: loadFolders });
+  return mailPage({
+    account,
+    folder,
+    onChange: loadFolders,
+    onAuthAction: () => {
+      if (account.auth === "google") {
+        dismissedSignIn.delete(account.id);
+        checkSignIn({ force: true, fallbackAccount: account });
+      } else {
+        location.hash = `#account/${account.id}`;
+      }
+    },
+  });
 }
 
 const FLUSH = new Set(["mail", "compose", "kit", "inbox", ""]);
@@ -208,14 +220,29 @@ const UPDATE_MB = 1024 * 1024;
 const formatUpdateBytes = (b) => (b >= UPDATE_MB ? `${(b / UPDATE_MB).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
 const formatUpdateSpeed = (bps) => (bps >= UPDATE_MB ? `${(bps / UPDATE_MB).toFixed(1)} MB/s` : `${Math.max(1, Math.round(bps / 1024))} KB/s`);
 let hiddenDownloadVersion = "";
+let dismissedUpdateKey = "";
 
-function showUpdateBar(state) {
+function toastStack() {
+  let stack = document.querySelector(".toast-stack");
+  if (!stack) {
+    stack = h("div", { class: "toast-stack" });
+    document.body.append(stack);
+  }
+  return stack;
+}
+
+function showUpdateBar(state, { force = false } = {}) {
+  const stack = toastStack();
+  const findBar = () => stack.querySelector(".update-bar");
   if (!state?.version) {
     hiddenDownloadVersion = "";
-    document.querySelector(".update-bar")?.remove();
+    dismissedUpdateKey = "";
+    findBar()?.remove();
     return;
   }
   if (state.download && state.downloading) {
+    dismissedUpdateKey = "";
+    if (force) hiddenDownloadVersion = "";
     if (hiddenDownloadVersion === state.version) return;
     const pct = Math.max(0, Math.min(100, Math.round(Number(state.percent) || 0)));
     const total = Math.max(0, Number(state.total) || 0);
@@ -227,7 +254,7 @@ function showUpdateBar(state) {
       ? `${formatUpdateBytes(Math.min(transferred, total))} / ${formatUpdateBytes(total)}${speed > 0 ? ` · ${formatUpdateSpeed(speed)}` : ""}`
       : "Connecting to download…";
     const key = `downloading|${state.version}`;
-    const existing = document.querySelector(".update-bar");
+    const existing = findBar();
     if (existing && existing.dataset.state === key) {
       existing.querySelector(".update-pct").textContent = pctText;
       existing.querySelector(".update-meta").textContent = metaText;
@@ -241,81 +268,139 @@ function showUpdateBar(state) {
     existing?.remove();
     const fill = h("span", { class: !hasSize && pct === 0 ? "update-fill indeterminate" : "update-fill" });
     if (hasSize || pct > 0) fill.style.width = `${pct}%`;
-    const bar = h("div", { class: "update-bar downloading", role: "status", "data-state": key },
+    const bar = h("div", { class: "toast update-bar downloading", role: "status", "data-state": key },
       h("div", { class: "update-info" },
         h("div", { class: "update-head" },
           h("span", {}, `Downloading Mail ${state.version}`),
           h("span", { class: "update-pct" }, pctText)),
         h("div", { class: "update-meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct), "aria-label": `Downloading Mail ${state.version}` }, fill),
         h("div", { class: "update-meta" }, metaText)),
-      h("button", { type: "button", class: "quiet", onclick: () => { hiddenDownloadVersion = state.version; bar.remove(); } }, "Hide"));
-    document.body.append(bar);
+      h("div", { class: "toast-actions" },
+        h("button", { type: "button", class: "quiet", onclick: () => { hiddenDownloadVersion = state.version; bar.remove(); } }, "Hide")));
+    stack.prepend(bar);
     return;
   }
   hiddenDownloadVersion = "";
-  const shown = document.querySelector(".update-bar");
+  const shown = findBar();
   const key = `${state.version}|${Boolean(state.download)}|${state.error || ""}`;
+  if (force && dismissedUpdateKey === key) dismissedUpdateKey = "";
+  if (!force && dismissedUpdateKey === key) return;
+  if (dismissedUpdateKey && dismissedUpdateKey !== key) dismissedUpdateKey = "";
   if (shown && shown.dataset.state === key) return;
   shown?.remove();
   const label = state.download
     ? (state.error ? `Could not download version ${state.version}.` : `Version ${state.version} is available.`)
     : `Mail ${state.version} is ready. Restart to update.`;
-  const bar = h("div", { class: "update-bar", role: "status", "data-state": key },
-    h("span", { title: state.error || null }, label),
-    state.download ? h("button", { type: "button", class: "primary", onclick: async (e) => {
-      const button = e.currentTarget;
-      button.disabled = true;
-      button.textContent = "Starting…";
-      hiddenDownloadVersion = "";
-      try {
-        if (!(await api.downloadUpdate())) {
-          button.disabled = false;
-          button.textContent = state.error ? "Try again" : "Download";
+  const bar = h("div", { class: "toast update-bar", role: "status", "data-state": key },
+    h("span", { class: "toast-text", title: state.error || null }, label),
+    h("div", { class: "toast-actions" },
+      state.download ? h("button", { type: "button", class: "primary", onclick: async (e) => {
+        const button = e.currentTarget;
+        button.disabled = true;
+        button.textContent = "Starting…";
+        hiddenDownloadVersion = "";
+        dismissedUpdateKey = "";
+        try {
+          if (!(await api.downloadUpdate())) {
+            button.disabled = false;
+            button.textContent = state.error ? "Try again" : "Download";
+          }
+        } catch (err) {
+          showUpdateBar({ version: state.version, download: true, error: err?.message || "Download failed." }, { force: true });
         }
-      } catch (err) {
-        showUpdateBar({ version: state.version, download: true, error: err?.message || "Download failed." });
-      }
-    } }, state.error ? "Try again" : "Download") : h("button", { type: "button", class: "primary", onclick: async (e) => {
-      const button = e.currentTarget;
-      button.disabled = true;
+      } }, state.error ? "Try again" : "Download") : h("button", { type: "button", class: "primary", onclick: async (e) => {
+        const button = e.currentTarget;
+        button.disabled = true;
 
-      try { if (!(await api.installUpdate())) button.disabled = false; } catch { button.disabled = false; }
-    } }, "Restart now"),
-    h("button", { type: "button", class: "quiet", onclick: () => bar.remove() }, "Later"));
-  document.body.append(bar);
+        try { if (!(await api.installUpdate())) button.disabled = false; } catch { button.disabled = false; }
+      } }, "Restart now"),
+      h("button", { type: "button", class: "quiet", onclick: () => { dismissedUpdateKey = key; bar.remove(); } }, "Later")));
+  stack.prepend(bar);
 }
-api.onUpdateReady(showUpdateBar);
+ctx.showUpdateBar = () => api.updateState().then((st) => showUpdateBar(st, { force: true }), () => {});
+api.onUpdateReady((st) => showUpdateBar(st));
 
 const SIGN_IN_CHECK_MS = 30 * 1000;
-async function checkSignIn() {
+let signInBusyAccount = "";
+const dismissedSignIn = new Set();
+
+function isMailRoute() {
+  const [page] = location.hash.replace(/^#/, "").split("/");
+  return !page || page === "inbox" || page === "mail";
+}
+
+async function checkSignIn({ force = false, fallbackAccount = null } = {}) {
+  const stack = toastStack();
+  const shown = stack.querySelector(".signin-bar");
+
+  if (signInBusyAccount) return;
+  if (!isMailRoute()) { shown?.remove(); return; }
+  const current = currentAccount();
+  if (!current) { shown?.remove(); return; }
   const needing = await api.accountsNeedingSignIn().catch(() => []);
-  const shown = document.querySelector(".signin-bar");
-  if (!needing.length) { shown?.remove(); return; }
-  const account = needing[0];
+  const account = needing.find((a) => a.id === current.id) || (force && fallbackAccount?.id === current.id ? fallbackAccount : null);
+  if (!account) {
+    dismissedSignIn.delete(current.id);
+    shown?.remove();
+    return;
+  }
+  if (!force && dismissedSignIn.has(account.id)) { shown?.remove(); return; }
   if (shown?.dataset.account === account.id) return;
   shown?.remove();
-  const note = h("span", {}, `Google has signed Mail out of ${account.email}.`);
-  const button = h("button", { type: "button", class: "primary", onclick: async () => {
-    button.disabled = true;
-    note.textContent = "Finish signing in in your browser...";
+  const title = h("div", { class: "toast-title" }, "Google signed Mail out");
+  const sub = h("div", { class: "toast-sub", title: account.email }, account.email);
+  const note = h("div", { class: "toast-text" }, title, sub);
+  const actions = h("div", { class: "toast-actions" });
+  const signInBtn = h("button", { type: "button", class: "primary" }, "Sign in again");
+  const laterBtn = h("button", { type: "button", class: "quiet", onclick: () => { dismissedSignIn.add(account.id); bar.remove(); } }, "Later");
+  const cancelBtn = h("button", { type: "button", class: "quiet", onclick: () => { api.cancelGoogleSignIn?.().catch(() => {}); } }, "Cancel");
+  const setIdle = (errText) => {
+    signInBusyAccount = "";
+    title.textContent = "Google signed Mail out";
+    sub.textContent = errText || account.email;
+    sub.title = errText || account.email;
+    sub.classList.toggle("bad", Boolean(errText));
+    signInBtn.disabled = false;
+    actions.replaceChildren(signInBtn, laterBtn);
+  };
+  signInBtn.addEventListener("click", async () => {
+    if (signInBusyAccount) return;
+    signInBusyAccount = account.id;
+    signInBtn.disabled = true;
+    title.textContent = "Finish signing in in your browser…";
+    sub.textContent = account.email;
+    sub.title = account.email;
+    sub.classList.remove("bad");
+    actions.replaceChildren(cancelBtn);
     try {
-      await api.signIn({ email: account.email, name: account.name || "", brandId: "" });
+
+      const g = await api.googleSignIn({
+        email: account.email,
+        expectedEmail: account.email,
+        name: account.name || "",
+        brandId: account.brandId || "",
+      });
+      if (!g.ok) throw new Error(g.error || "Google did not sign you in.");
+      signInBusyAccount = "";
+      dismissedSignIn.delete(account.id);
       bar.remove();
-      route();
+      await refresh();
+      if (isMailRoute()) route();
     } catch (err) {
-      note.textContent = err.message;
-      button.disabled = false;
+      setIdle(err?.message || "Google did not sign you in.");
     }
-  } }, "Sign in again");
-  const bar = h("div", { class: "update-bar signin-bar", role: "alert", "data-account": account.id }, note, button);
-  document.body.append(bar);
+  });
+  actions.replaceChildren(signInBtn, laterBtn);
+  const bar = h("div", { class: "toast signin-bar", role: "alert", "data-account": account.id }, note, actions);
+  stack.append(bar);
 }
-checkSignIn();
-setInterval(checkSignIn, SIGN_IN_CHECK_MS);
+setInterval(() => checkSignIn(), SIGN_IN_CHECK_MS);
+api.onSignInNeeded(() => checkSignIn());
+window.addEventListener("hashchange", () => checkSignIn());
 
 async function startApp() {
   try {
-    api.updateState().then(showUpdateBar, () => {});
+    api.updateState().then((st) => showUpdateBar(st), () => {});
     const [info, presets] = await Promise.all([api.info(), api.presets()]);
     ctx.presets = presets;
     ctx.version = info.version || "";
@@ -331,12 +416,14 @@ async function startApp() {
 
     if (await loadSavedFolders()) {
       route();
-      loadFolders();
+      checkSignIn();
+      loadFolders().then(() => checkSignIn());
       return;
     }
     main.replaceChildren(h("p", { class: "hint page-hint" }, "Connecting..."));
     await loadFolders();
     route();
+    checkSignIn();
   } catch (err) {
     main.replaceChildren(h("div", { class: "page" },
       h("h1", {}, "Could not start Mail"),

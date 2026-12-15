@@ -152,6 +152,7 @@ async function load({ keep = false, older = false, seq } = {}) {
     v.more = page.more;
     v.next = page.next;
     v.offline = Boolean(page.offline);
+    v.offlineAuth = Boolean(page.authError);
     v.offlineWhy = page.error || "";
     drawList();
     v.listBox.setAttribute("aria-busy", "false");
@@ -214,8 +215,17 @@ async function showMore(v) {
 }
 
 function drawMore(v) {
+  let banner = "";
+  if (v.offline && v.offlineAuth) {
+    const label = v.account?.auth === "google" ? "Sign in again" : "Open Settings";
+    banner = h("div", { class: "note offline offline-auth", title: v.offlineWhy || null },
+      h("span", {}, "Sign-in needed: showing saved mail."),
+      v.onAuthAction ? h("button", { type: "button", class: "quiet", onclick: () => v.onAuthAction() }, label) : null);
+  } else if (v.offline) {
+    banner = h("p", { class: "note offline", title: v.offlineWhy || null }, "Offline: showing the mail saved on this computer.");
+  }
   v.moreBox.replaceChildren(
-    v.offline ? h("p", { class: "note offline", title: v.offlineWhy || null }, "Offline: showing the mail saved on this computer.") : "",
+    banner,
     v.wanted && v.loadingOlder ? h("p", { class: "note", role: "status" }, "Loading older mail...") : "");
 }
 

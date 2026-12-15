@@ -87,11 +87,14 @@ export async function signInWithGoogle({ clientId, clientSecret, loginHint = "",
 
 export const SIGN_IN_NEEDED = "SIGN_IN_NEEDED";
 
-export function createSignInWatch() {
+export function createSignInWatch(onNew = () => {}) {
   const ids = new Set();
   return {
 
-    note(id, err) { if (err?.code === SIGN_IN_NEEDED) ids.add(id); return err; },
+    note(id, err) {
+      if (err?.code === SIGN_IN_NEEDED && !ids.has(id)) { ids.add(id); onNew(id); }
+      return err;
+    },
     clear(id) { ids.delete(id); },
     list: () => [...ids],
   };

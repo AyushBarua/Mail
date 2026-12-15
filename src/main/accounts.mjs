@@ -68,12 +68,17 @@ export function googleClient() {
   throw new Error("Sign in with Google is not set up in this copy of the app yet.");
 }
 
-const signInWatch = createSignInWatch();
+let signInListener = () => {};
+
+export const onSignInNeeded = (cb) => { signInListener = cb; };
+const signInWatch = createSignInWatch((id) => signInListener(id));
 
 export const accountsNeedingSignIn = () => signInWatch.list().filter((id) => readAll().some((a) => a.id === id));
 const googleTokens = createTokenCache((refreshToken) => refreshAccess({ ...googleClient(), refreshToken, fetchJson: postForm }));
 
 export const rememberGoogleToken = (id, accessToken, expiresIn) => { signInWatch.clear(id); googleTokens.set(id, accessToken, expiresIn); };
+
+export const forgetGoogleToken = (id) => { googleTokens.forget(id); };
 
 export async function connectionFor(id) {
   const acc = readAll().find((a) => a.id === id);
@@ -106,7 +111,12 @@ export function save(draft) {
   };
   const out = i >= 0 ? all.map((a, k) => (k === i ? next : a)) : [...all, next];
   writeAll(out);
-  if (prev && prev.auth === "google" && auth !== "google") googleTokens.forget(prev.id);
+  if (prev && prev.auth === "google" && auth !== "google") {
+    googleTokens.forget(prev.id);
+    signInWatch.clear(prev.id);
+  } else if (auth === "google" && replace) {
+    signInWatch.clear(next.id);
+  }
   return publicView(next);
 }
 
@@ -115,5 +125,6 @@ export function remove(id) {
   if (!all.some((a) => a.id === id)) return false;
   writeAll(all.filter((a) => a.id !== id));
   googleTokens.forget(id);
+  signInWatch.clear(id);
   return true;
 }

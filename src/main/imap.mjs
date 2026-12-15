@@ -175,12 +175,21 @@ function searchQuery(q) {
 const MOVE_TARGETS = new Map([["archive", "\\Archive"], ["trash", "\\Trash"], ["inbox", "\\Inbox"], ["junk", "\\Junk"]]);
 const MADE_NAMES = new Map([["archive", "Archive"], ["trash", "Trash"], ["junk", "Junk"]]);
 
+function isAuthFailure(err) {
+  if (!err) return false;
+  if (err.code === "SIGN_IN_NEEDED" || err.authenticationFailed) return true;
+  const msg = String(err.responseText || err.response || err.message || "");
+  return /sign in with google again|address or password was not accepted/i.test(msg)
+    || (/auth|credentials|password|login|oauth|token/i.test(msg) && /fail|invalid|incorrect|denied|rejected|revoked|expired/i.test(msg));
+}
+
 export function createImap(getConnection, cache = null, opts = {}) {
   const ImapClient = opts.ImapClient || ImapFlow;
   const now = opts.now || (() => Date.now());
   const socketTimeoutMs = opts.socketTimeoutMs ?? SOCKET_TIMEOUT_MS;
   const failCooldownMs = opts.failCooldownMs ?? FAIL_COOLDOWN_MS;
   const logoutTimeoutMs = opts.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS;
+  const onAuthFailure = typeof opts.onAuthFailure === "function" ? opts.onAuthFailure : null;
 
   const clients = new Map();
   const recentFailures = new Map();
@@ -198,7 +207,7 @@ export function createImap(getConnection, cache = null, opts = {}) {
 
   function open(id) {
     const entry = { promise: null, connecting: true, raw: null, client: null, closed: false };
-    const promise = (async () => {
+    const connectOnce = async () => {
       const acc = await getConnection(id);
       if (entry.closed) throw new Error("Connection closed.");
       const c = new ImapClient({
@@ -211,7 +220,28 @@ export function createImap(getConnection, cache = null, opts = {}) {
       entry.raw = c;
       c.on?.("error", () => { if (!entry.connecting) dropEntry(id, entry); });
       c.on?.("close", () => { if (!entry.connecting) forgetEntry(id, entry); });
-      await c.connect();
+      try {
+        await c.connect();
+      } catch (e) {
+        try { c.close?.(); } catch {   }
+        if (entry.raw === c) entry.raw = null;
+        throw Object.assign(e instanceof Error ? e : new Error(String(e)), { _usedAccessToken: Boolean(acc.accessToken) });
+      }
+      return c;
+    };
+    const promise = (async () => {
+      let c;
+      try {
+        c = await connectOnce();
+      } catch (e) {
+
+        if (!entry.closed && e?._usedAccessToken && isAuthFailure(e) && onAuthFailure) {
+          onAuthFailure(id);
+          c = await connectOnce();
+        } else {
+          throw e;
+        }
+      }
       if (entry.closed) {
         try { c.close?.(); } catch {   }
         throw new Error("Connection closed.");
@@ -222,12 +252,15 @@ export function createImap(getConnection, cache = null, opts = {}) {
       return c;
     })().catch((e) => {
       const msg = plain(e);
+      const code = e?.code || "";
       if (clients.get(id) === entry) {
         clients.delete(id);
-        if (!entry.closed) recentFailures.set(id, { at: now(), error: msg });
+        if (!entry.closed) recentFailures.set(id, { at: now(), error: msg, code });
       }
       if (entry.raw) { try { entry.raw.close?.(); } catch {   } }
-      throw new Error(msg);
+      const out = new Error(msg);
+      if (code) out.code = code;
+      throw out;
     });
     entry.promise = promise;
     clients.set(id, entry);
@@ -253,7 +286,11 @@ export function createImap(getConnection, cache = null, opts = {}) {
     }
     const recent = recentFailures.get(id);
     if (recent) {
-      if (now() - recent.at < failCooldownMs) throw new Error(recent.error);
+      if (now() - recent.at < failCooldownMs) {
+        const err = new Error(recent.error);
+        if (recent.code) err.code = recent.code;
+        throw err;
+      }
       recentFailures.delete(id);
     }
     const fresh = open(id);
@@ -501,7 +538,7 @@ export function createImap(getConnection, cache = null, opts = {}) {
       }, true);
     } catch (e) {
       const local = cachedMessages(id, path, { before, query });
-      if (local) return { ...local, offline: true, error: e.message };
+      if (local) return { ...local, offline: true, authError: isAuthFailure(e), error: e.message };
       throw e;
     }
   }

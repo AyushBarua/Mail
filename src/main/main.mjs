@@ -215,17 +215,20 @@ async function searchFolder(id, folder, query, { online }) {
     if (m) found.set(m.uid, { m, whole: wholeWords(hit.queryTerms, hit.terms), hit });
   }
   let offline = false;
+  let authError = false;
   let error = "";
   if (online) {
     try {
       const page = await box.messages(id, folder, { query });
       if (page?.offline) {
         offline = true;
+        authError = Boolean(page.authError);
         error = page.error || "";
       }
       for (const m of (page?.threads || []).flatMap((t) => t.messages)) if (m.path === folder && !found.has(m.uid)) found.set(m.uid, { m, whole: false, hit: null });
     } catch (e) {
       offline = true;
+      authError = e?.code === "SIGN_IN_NEEDED" || /sign in with google again|address or password was not accepted/i.test(String(e?.message || ""));
       error = e.message;
     }
   }
@@ -236,7 +239,7 @@ async function searchFolder(id, folder, query, { online }) {
     id: m.key, subject: m.subject || "", messages: [m], latest: m.date, unread: m.seen ? 0 : 1, single: true,
     why: hit ? await whyOf(id, folder, m, hit.match, i < WHY_TEXT_LIMIT) : null,
   })));
-  return { threads, more: false, next: 0, offline, error, searched: true };
+  return { threads, more: false, next: 0, offline, authError, error, searched: true };
 }
 const SEARCH_LIMIT = 200;
 const WHY_TEXT_LIMIT = 40;
@@ -250,7 +253,9 @@ async function whyOf(id, folder, m, match, withText) {
   }
   return whyLine(m, match, text);
 }
-const box = DEMO ? createDemo(TEST_MAILS) : createImap(async (id) => accounts.connectionFor(id), mailCache);
+const box = DEMO ? createDemo(TEST_MAILS) : createImap(async (id) => accounts.connectionFor(id), mailCache, {
+  onAuthFailure: (id) => accounts.forgetGoogleToken(id),
+});
 
 const demoAccount = () => ({ ...DEMO_ACCOUNT, brandId: kits.list().find((k) => !k.broken)?.id || "" });
 
@@ -740,13 +745,17 @@ function registerSignInHandlers() {
     googleAuth = ctrl;
     try {
       const typed = String(draft?.email ?? "").trim().toLowerCase();
-      const r = await signInWithGoogle({ ...accounts.googleClient(), loginHint: typed, openBrowser: (url) => shell.openExternal(url), fetchJson: postForm, signal: ctrl.signal });
+      const expectedEmail = String(draft?.expectedEmail ?? "").trim().toLowerCase();
+      const r = await signInWithGoogle({ ...accounts.googleClient(), loginHint: expectedEmail || typed, openBrowser: (url) => shell.openExternal(url), fetchJson: postForm, signal: ctrl.signal });
       const email = r.email || typed;
+      win?.focus();
+      if (expectedEmail && email !== expectedEmail) {
+        return { ok: false, error: `You signed in as ${email || "another account"}, not ${expectedEmail}. Choose ${expectedEmail} in your browser to reconnect.` };
+      }
       const clean = cleanAccount({
         name: r.name || String(draft?.name ?? "").trim() || email.split("@")[0], email, user: email,
         preset: "gmail", imap: accounts.PRESETS.gmail.imap, smtp: accounts.PRESETS.gmail.smtp, brandId: draft?.brandId,
       });
-      win?.focus();
       const test = await testAccount({ ...clean, accessToken: r.accessToken });
       if (!test.imap.ok || !test.smtp.ok) return { ok: false, error: (test.imap.ok ? test.smtp : test.imap).error };
 
@@ -979,6 +988,8 @@ app.whenReady().then(async () => {
   if (!DEMO) accounts.keepGoogleClient();
   templates = createTemplates(app.getPath("userData"));
   lockPermissions(); viewer.serve(); registerHandlers();
+
+  accounts.onSignInNeeded(() => { if (win && !win.isDestroyed()) win.webContents.send("account:signin-needed"); });
   const how = {
     enabled: app.isPackaged && (!DEMO || TEST_APP) && !SMOKE_OUT,
     send: (state) => { if (win && !win.isDestroyed()) win.webContents.send("update:ready", state); },

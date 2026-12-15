@@ -66,36 +66,73 @@ function picturesSection() {
 function updatesSection(ctx) {
   const defaultText = ctx.version ? `Installed version: Mail ${ctx.version}.` : "Checking version...";
   const status = h("p", { class: "meta", role: "status" }, defaultText);
+  const actions = h("div", { class: "actions" });
   let checked = false;
-  const showStatus = (r) => {
-    if (r.status === "ready") status.textContent = `Mail ${r.version} is downloaded and ready to install.`;
-    else if (r.status === "downloading") status.textContent = `Downloading Mail ${r.version}...`;
-    else if (r.status === "available") status.textContent = `Version ${r.version} is available — use the update bar to download it.`;
-    else if (r.status === "up-to-date") status.textContent = `You are up to date (Mail ${ctx.version || "latest"}).`;
-    else if (r.status === "disabled") status.textContent = "Automatic updates are off in this session.";
-    else status.textContent = r.error || "Could not check for updates.";
-  };
-  api.updateState?.().then((st) => {
-    if (!status.isConnected || checked || !st?.version) return;
-    if (st.download && st.downloading) showStatus({ status: "downloading", version: st.version });
-    else if (st.download) status.textContent = st.error
-      ? `Could not download version ${st.version} — use the update bar to try again.`
-      : `Version ${st.version} is available — use the update bar to download it.`;
-    else showStatus({ status: "ready", version: st.version });
-  }, () => {});
   const checkBtn = h("button", { type: "button", onclick: async () => {
     checked = true;
     checkBtn.disabled = true;
     status.textContent = "Checking for updates...";
     try {
-      showStatus(await api.checkUpdates());
+      const r = await api.checkUpdates();
+      showStatus(r);
+      if (r.status === "available" || r.status === "ready" || r.status === "downloading") ctx.showUpdateBar?.();
     } catch (e) {
-      status.textContent = e.message || "Could not check for updates.";
+      showStatus({ status: "error", error: e.message || "Could not check for updates." });
     } finally {
       checkBtn.disabled = false;
     }
   } }, "Check for updates");
-  return h("div", { class: "card" }, status, h("div", { class: "actions" }, checkBtn));
+
+  const showStatus = (r) => {
+    let extra = null;
+    if (r.status === "ready") {
+      status.textContent = `Mail ${r.version} is downloaded and ready to install.`;
+      extra = h("button", { type: "button", class: "primary", onclick: async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        try { if (!(await api.installUpdate())) b.disabled = false; } catch { b.disabled = false; }
+      } }, "Restart now");
+    } else if (r.status === "downloading") {
+      status.textContent = `Downloading Mail ${r.version}...`;
+      extra = h("button", { type: "button", onclick: () => ctx.showUpdateBar?.() }, "Show progress");
+    } else if (r.status === "available") {
+      status.textContent = r.error
+        ? `Could not download version ${r.version}: ${r.error}`
+        : `Version ${r.version} is available.`;
+      extra = h("button", { type: "button", class: "primary", onclick: async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        b.textContent = "Starting…";
+        try {
+          if (await api.downloadUpdate()) {
+            ctx.showUpdateBar?.();
+            showStatus({ status: "downloading", version: r.version });
+          } else {
+            b.disabled = false;
+            b.textContent = r.error ? "Try again" : "Download";
+          }
+        } catch (err) {
+          showStatus({ status: "available", version: r.version, error: err?.message || "Download failed." });
+        }
+      } }, r.error ? "Try again" : "Download");
+    } else if (r.status === "up-to-date") {
+      status.textContent = `You are up to date (Mail ${ctx.version || "latest"}).`;
+    } else if (r.status === "disabled") {
+      status.textContent = "Automatic updates are off in this session.";
+    } else {
+      status.textContent = r.error || "Could not check for updates.";
+    }
+    actions.replaceChildren(checkBtn, ...(extra ? [extra] : []));
+  };
+
+  actions.replaceChildren(checkBtn);
+  api.updateState?.().then((st) => {
+    if (!status.isConnected || checked || !st?.version) return;
+    if (st.download && st.downloading) showStatus({ status: "downloading", version: st.version });
+    else if (st.download) showStatus({ status: "available", version: st.version, error: st.error || "" });
+    else showStatus({ status: "ready", version: st.version });
+  }, () => {});
+  return h("div", { class: "card" }, status, actions);
 }
 
 export function settingsPage(ctx) {
@@ -213,19 +250,29 @@ export function accountPage(ctx, id) {
     showPassword.setAttribute("aria-pressed", String(shown));
     showPassword.setAttribute("aria-label", shown ? "Hide password" : "Show password");
   });
-  const googleButton = h("button", { type: "button", class: "provider" }, googleMark(), "Google");
+  const googleButton = h("button", { type: "button", class: "provider google-main" }, googleMark(), "Continue with Google");
   googleButton.addEventListener("click", () => googleSignIn());
   const setAuthBusy = (on) => { signInButton.disabled = on; googleButton.disabled = on; };
-  const signIn = h("form", { class: "sign-in" },
-    h("h1", {}, "Sign in"),
-    h("p", { class: "sub" }, "Add a mail account. Its settings are found for you."),
+
+  const passwordFields = h("div", { class: "password-fields", hidden: true },
     h("label", {}, h("span", {}, "Email"), emailInput),
     h("label", {}, h("span", {}, "Password"), h("div", { class: "password-row" }, passwordInput, showPassword)),
     signInButton,
-    status,
-    h("div", { class: "or", "aria-hidden": "true" }, "or sign in with"),
-    h("div", { class: "providers" }, googleButton),
     h("button", { type: "button", class: "link-button manual-link", onclick: () => showManual(null) }, "Enter the server settings yourself"));
+  const usePassword = h("button", { type: "button", class: "link-button manual-link", "aria-expanded": "false", onclick: () => {
+    passwordFields.hidden = !passwordFields.hidden;
+    usePassword.setAttribute("aria-expanded", String(!passwordFields.hidden));
+    usePassword.textContent = passwordFields.hidden ? "Use an email and password instead" : "Hide the password form";
+    if (!passwordFields.hidden) emailInput.focus();
+  } }, "Use an email and password instead");
+  const signIn = h("form", { class: "sign-in" },
+    h("h1", {}, "Sign in"),
+    h("p", { class: "sub" }, "Add a mail account in one click with Google. Its settings are found for you."),
+    googleButton,
+    status,
+    h("div", { class: "or", "aria-hidden": "true" }, "or"),
+    usePassword,
+    passwordFields);
   signIn.addEventListener("submit", async (e) => {
     e.preventDefault();
     setAuthBusy(true);
@@ -406,7 +453,7 @@ function accountForm(ctx, acc) {
       acc?.auth === "google" ? h("button", { type: "button", onclick: async () => {
         busy(true, "Finish signing in with Google in your browser...");
         try {
-          const g = await api.googleSignIn({ email: acc.email, name: acc.name, brandId: acc.brandId });
+          const g = await api.googleSignIn({ email: acc.email, expectedEmail: acc.email, name: acc.name, brandId: acc.brandId });
           if (g.ok) { await ctx.refresh(); location.hash = "#settings"; return; }
           status.replaceChildren(h("div", { class: "bad" }, g.error));
         } catch (err) { status.replaceChildren(h("div", { class: "bad" }, err.message)); }

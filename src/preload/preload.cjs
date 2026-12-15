@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld("mail", {
   discoverAccount: (email) => call("accounts:discover", email),
   signIn: (draft) => call("accounts:signIn", draft),
   accountsNeedingSignIn: () => call("accounts:needSignIn"),
+  onSignInNeeded: (cb) => { ipcRenderer.on("account:signin-needed", () => cb()); },
   googleSignIn: (draft) => call("accounts:googleSignIn", draft),
   cancelGoogleSignIn: () => call("accounts:cancelGoogleSignIn"),
   listAccounts: () => call("accounts:list"),
