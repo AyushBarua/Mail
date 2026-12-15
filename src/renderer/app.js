@@ -286,6 +286,33 @@ function showUpdateBar(state) {
 }
 api.onUpdateReady(showUpdateBar);
 
+const SIGN_IN_CHECK_MS = 30 * 1000;
+async function checkSignIn() {
+  const needing = await api.accountsNeedingSignIn().catch(() => []);
+  const shown = document.querySelector(".signin-bar");
+  if (!needing.length) { shown?.remove(); return; }
+  const account = needing[0];
+  if (shown?.dataset.account === account.id) return;
+  shown?.remove();
+  const note = h("span", {}, `Google has signed Mail out of ${account.email}.`);
+  const button = h("button", { type: "button", class: "primary", onclick: async () => {
+    button.disabled = true;
+    note.textContent = "Finish signing in in your browser...";
+    try {
+      await api.signIn({ email: account.email, name: account.name || "", brandId: "" });
+      bar.remove();
+      route();
+    } catch (err) {
+      note.textContent = err.message;
+      button.disabled = false;
+    }
+  } }, "Sign in again");
+  const bar = h("div", { class: "update-bar signin-bar", role: "alert", "data-account": account.id }, note, button);
+  document.body.append(bar);
+}
+checkSignIn();
+setInterval(checkSignIn, SIGN_IN_CHECK_MS);
+
 async function startApp() {
   try {
     api.updateState().then(showUpdateBar, () => {});

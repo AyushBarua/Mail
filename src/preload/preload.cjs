@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld("mail", {
   presets: () => call("accounts:presets"),
   discoverAccount: (email) => call("accounts:discover", email),
   signIn: (draft) => call("accounts:signIn", draft),
+  accountsNeedingSignIn: () => call("accounts:needSignIn"),
   googleSignIn: (draft) => call("accounts:googleSignIn", draft),
   cancelGoogleSignIn: () => call("accounts:cancelGoogleSignIn"),
   listAccounts: () => call("accounts:list"),

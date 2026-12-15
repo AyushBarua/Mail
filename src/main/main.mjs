@@ -716,6 +716,7 @@ function registerAccountHandlers() {
 
 function registerSignInHandlers() {
 
+  handle("accounts:needSignIn", () => (DEMO ? [] : accounts.list().filter((a) => accounts.accountsNeedingSignIn().includes(a.id)).map((a) => ({ id: a.id, email: a.email, name: a.name }))));
   handle("accounts:signIn", async (draft) => {
     const email = String(draft?.email ?? "").trim().toLowerCase();
     const password = String(draft?.password ?? "");

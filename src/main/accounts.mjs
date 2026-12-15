@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { cleanAccount, canReusePassword } from "./validate.mjs";
-import { createTokenCache, refreshAccess, postForm } from "./google-oauth.mjs";
+import { createTokenCache, refreshAccess, postForm, createSignInWatch } from "./google-oauth.mjs";
 import { readJson, writeJson } from "./safe-json.mjs";
 
 export const PRESETS = {
@@ -68,14 +68,17 @@ export function googleClient() {
   throw new Error("Sign in with Google is not set up in this copy of the app yet.");
 }
 
+const signInWatch = createSignInWatch();
+
+export const accountsNeedingSignIn = () => signInWatch.list().filter((id) => readAll().some((a) => a.id === id));
 const googleTokens = createTokenCache((refreshToken) => refreshAccess({ ...googleClient(), refreshToken, fetchJson: postForm }));
 
-export const rememberGoogleToken = (id, accessToken, expiresIn) => googleTokens.set(id, accessToken, expiresIn);
+export const rememberGoogleToken = (id, accessToken, expiresIn) => { signInWatch.clear(id); googleTokens.set(id, accessToken, expiresIn); };
 
 export async function connectionFor(id) {
   const acc = readAll().find((a) => a.id === id);
   if (!acc) throw new Error("That account no longer exists.");
-  if (acc.auth === "google") return { ...publicView(acc), accessToken: await googleTokens.get(id, passwordFor(id)) };
+  if (acc.auth === "google") return { ...publicView(acc), accessToken: await googleTokens.get(id, passwordFor(id)).catch((e) => { throw signInWatch.note(id, e); }) };
   return { ...publicView(acc), password: passwordFor(id) };
 }
 

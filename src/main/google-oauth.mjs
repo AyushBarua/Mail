@@ -85,14 +85,28 @@ export async function signInWithGoogle({ clientId, clientSecret, loginHint = "",
   }
 }
 
+export const SIGN_IN_NEEDED = "SIGN_IN_NEEDED";
+
+export function createSignInWatch() {
+  const ids = new Set();
+  return {
+
+    note(id, err) { if (err?.code === SIGN_IN_NEEDED) ids.add(id); return err; },
+    clear(id) { ids.delete(id); },
+    list: () => [...ids],
+  };
+}
+
 export async function refreshAccess({ clientId, clientSecret, refreshToken, fetchJson }) {
   const t = await fetchJson(TOKEN_URL, new URLSearchParams({
     client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token",
   }).toString());
   if (!t.access_token) {
-    throw new Error(t.error === "invalid_grant"
-      ? "The Google sign-in for this account has run out. Open Settings, edit this account, and sign in with Google again."
+    const err = new Error(t.error === "invalid_grant"
+      ? "Google has signed Mail out of this account. Sign in with Google again to carry on."
       : (t.error_description || "Google did not renew the sign-in."));
+    if (t.error === "invalid_grant") err.code = SIGN_IN_NEEDED;
+    throw err;
   }
   return { accessToken: t.access_token, expiresIn: Number(t.expires_in) || 3600 };
 }

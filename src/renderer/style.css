@@ -785,3 +785,5 @@ body.joined .thread-wrap.on > .chip.code { margin-bottom: 8px; }
 .file.download .name { font-weight: 600; overflow-wrap: anywhere; }
 .file.download .ic { width: 18px; height: 18px; flex-shrink: 0; color: var(--accent); }
 .chip.file .ic { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }
+
+.signin-bar { top: 74px; }
